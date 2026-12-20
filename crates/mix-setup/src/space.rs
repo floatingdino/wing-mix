@@ -14,7 +14,7 @@
 //! reverb energy; tail width = L/R correlation and side/mid ratio over the tail (stereo only). Medians over
 //! events.
 //!
-//! **Delay**: an echo is a sample-coherent copy, unlike musical repetition. A 1 ms envelope of the 1 kHz
+//! **Delay** (on the loudest 60 s): an echo is a sample-coherent copy, unlike musical repetition. A 1 ms envelope of the 1 kHz
 //! high-passed signal is autocorrelated over 30 ms..2 s and its sharpest peaks (peak over its ±5..15 ms
 //! surroundings) are candidates; each is refined by waveform autocorrelation of the high-passed signal at sample
 //! resolution (±2 ms, parabolic), and the candidate with the strongest waveform correlation `ρ(T)` wins when
@@ -282,12 +282,11 @@ fn xcorr_at(x: &[f32], lag: usize) -> f64 {
     if lag >= x.len() {
         return 0.0;
     }
-    x[..x.len() - lag]
-        .iter()
-        .zip(&x[lag..])
-        .map(|(a, b)| (*a as f64) * (*b as f64))
-        .sum()
+    crate::util::dot(&x[..x.len() - lag], &x[lag..]) as f64
 }
+
+/// Longest stretch the delay search scans (s): the loudest window of this length.
+const DELAY_MAX_S: f32 = 60.0;
 
 /// Max |normalised waveform correlation| within ±`w` samples of `lag` (parabolic-refined lag, value).
 fn wave_peak(x: &[f32], r0: f64, lag: usize, w: usize) -> (f32, f32) {
@@ -303,8 +302,25 @@ fn wave_peak(x: &[f32], r0: f64, lag: usize, w: usize) -> (f32, f32) {
     (lo as f32 + fi, pv)
 }
 
+/// The loudest `len_s` window of `x` (10 s steps), or all of `x` when shorter.
+fn loudest_window(x: &[f32], fs: f32, len_s: f32) -> &[f32] {
+    let w = (len_s * fs) as usize;
+    if x.len() <= w {
+        return x;
+    }
+    let step = (10.0 * fs) as usize;
+    let best = (0..=(x.len() - w) / step)
+        .map(|k| k * step)
+        .max_by(|&a, &b| {
+            crate::util::mean_sq(&x[a..a + w]).total_cmp(&crate::util::mean_sq(&x[b..b + w]))
+        })
+        .unwrap_or(0);
+    &x[best..best + w]
+}
+
 /// Delay/echo analysis of mono `x` (`None` when no coherent repeat is found).
 pub fn delay(x: &[f32], fs: f32, tempo_bpm: Option<f32>, bleed_factor: f32) -> Option<DelayReport> {
+    let x = loudest_window(x, fs, DELAY_MAX_S);
     let mut hp = x.to_vec();
     for _ in 0..2 {
         Biquad::highpass(fs as f64, 1000.0, std::f64::consts::FRAC_1_SQRT_2).process(&mut hp);
@@ -325,12 +341,7 @@ pub fn delay(x: &[f32], fs: f32, tempo_bpm: Option<f32>, bleed_factor: f32) -> O
     let ac: Vec<f32> = (0..=hi + 16)
         .map(|l| {
             if l < e.len() {
-                e[..e.len() - l]
-                    .iter()
-                    .zip(&e[l..])
-                    .map(|(a, b)| a * b)
-                    .sum::<f32>()
-                    / r0e
+                crate::util::dot(&e[..e.len() - l], &e[l..]) / r0e
             } else {
                 0.0
             }
@@ -345,7 +356,7 @@ pub fn delay(x: &[f32], fs: f32, tempo_bpm: Option<f32>, bleed_factor: f32) -> O
         })
         .collect();
     cands.sort_by(|a, b| b.0.total_cmp(&a.0));
-    cands.truncate(6);
+    cands.truncate(4);
     let r0: f64 = hp
         .iter()
         .map(|v| (*v as f64) * (*v as f64))
@@ -354,7 +365,7 @@ pub fn delay(x: &[f32], fs: f32, tempo_bpm: Option<f32>, bleed_factor: f32) -> O
     let w = (0.002 * fs) as usize;
     let mut best: Option<(f32, f32)> = None;
     for &(_, l) in &cands {
-        let (lag, v) = wave_peak(&hp, r0, l * dec + dec / 2, w + dec);
+        let (lag, v) = wave_peak(&hp, r0, l * dec + dec / 2, dec + dec / 2);
         if best.is_none_or(|b| v > b.1) {
             best = Some((lag, v));
         }

@@ -16,7 +16,7 @@
 //! crunch, else high gain. Calibrated on tanh-driven additive plucks (`synth::riff` + `synth::tanh_drive`); a
 //! heuristic for real sources, hence the confidence.
 
-use crate::util::{amp_db, hann, linreg, mean_sq, median, peak_abs, pow_db, Fft};
+use crate::util::{amp_db, hann, linreg, mean_sq, median, peak_abs, pow_db, Autocorr, Fft};
 
 const FRAME: usize = 4096;
 
@@ -48,23 +48,33 @@ pub struct DriveReport {
 
 /// McLeod NSDF pitch of `x`: (f0, clarity).
 pub fn nsdf_pitch(x: &[f32], fs: f32, fmin: f32, fmax: f32) -> Option<(f32, f32)> {
+    let mut ac = Autocorr::new(x.len(), (fs / fmin) as usize + 1);
+    nsdf_pitch_with(&mut ac, x, fs, fmin, fmax)
+}
+
+fn nsdf_pitch_with(
+    ac: &mut Autocorr,
+    x: &[f32],
+    fs: f32,
+    fmin: f32,
+    fmax: f32,
+) -> Option<(f32, f32)> {
     let n = x.len();
     let tmax = ((fs / fmin) as usize).min(n / 2);
     let tmin = ((fs / fmax) as usize).max(2);
     if tmax <= tmin + 2 {
         return None;
     }
-    // Autocorrelation via direct sum over the needed lags (frames are small).
     let mut cum = vec![0.0f32; n + 1];
     for i in 0..n {
         cum[i + 1] = cum[i] + x[i] * x[i];
     }
+    let r = ac.run(x, tmax);
     let nsdf: Vec<f32> = (0..=tmax)
         .map(|t| {
-            let r: f32 = x[..n - t].iter().zip(&x[t..]).map(|(a, b)| a * b).sum();
             let m = cum[n - t] + (cum[n] - cum[t]);
             if m > 0.0 {
-                2.0 * r / m
+                2.0 * r[t] / m
             } else {
                 0.0
             }
@@ -124,6 +134,7 @@ pub fn analyse(x: &[f32], fs: f32, bleed_factor: f32) -> DriveReport {
     let mut flat = Vec::new();
     let mut roll = Vec::new();
     let mut p = Vec::new();
+    let mut acor = Autocorr::new(FRAME, (fs / 40.0) as usize + 1);
     for (k, &s) in starts.iter().enumerate() {
         if lv[k] < top - 30.0 || lv[k] < -80.0 {
             continue;
@@ -150,7 +161,7 @@ pub fn analyse(x: &[f32], fs: f32, bleed_factor: f32) -> DriveReport {
             }
         }
         roll.push(ro);
-        if let Some((f0, clar)) = nsdf_pitch(fr, fs, 40.0, 1000.0) {
+        if let Some((f0, clar)) = nsdf_pitch_with(&mut acor, fr, fs, 40.0, 1000.0) {
             if clar > 0.8 {
                 let db: Vec<f32> = p.iter().map(|v| pow_db(*v)).collect();
                 let mut ks = Vec::new();

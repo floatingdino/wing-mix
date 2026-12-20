@@ -366,6 +366,64 @@ impl Ifft {
     }
 }
 
+/// Dot product with 8 independent accumulators (vectorises; f32 is accurate enough for correlations).
+pub fn dot(a: &[f32], b: &[f32]) -> f32 {
+    let n = a.len().min(b.len());
+    let (a, b) = (&a[..n], &b[..n]);
+    let mut acc = [0.0f32; 8];
+    let mut ca = a.chunks_exact(8);
+    let mut cb = b.chunks_exact(8);
+    for (x, y) in (&mut ca).zip(&mut cb) {
+        for k in 0..8 {
+            acc[k] += x[k] * y[k];
+        }
+    }
+    let tail: f32 = ca
+        .remainder()
+        .iter()
+        .zip(cb.remainder())
+        .map(|(x, y)| x * y)
+        .sum();
+    acc.iter().sum::<f32>() + tail
+}
+
+/// FFT autocorrelation `r[τ] = Σ x[i] x[i+τ]` for τ in `0..=max_lag` (plans kept between calls).
+pub struct Autocorr {
+    n: usize,
+    fwd: Fft,
+    inv: Ifft,
+    spec: Vec<realfft::num_complex::Complex<f32>>,
+    out: Vec<f32>,
+}
+
+impl Autocorr {
+    /// For frames up to `frame` samples and lags up to `max_lag`.
+    pub fn new(frame: usize, max_lag: usize) -> Self {
+        let n = (frame + max_lag + 1).next_power_of_two();
+        Autocorr {
+            n,
+            fwd: Fft::new(n),
+            inv: Ifft::new(n),
+            spec: Vec::new(),
+            out: vec![0.0; n],
+        }
+    }
+
+    /// Autocorrelation of `x` (length ≤ the planned frame) up to `max_lag` (≤ the planned lag).
+    pub fn run(&mut self, x: &[f32], max_lag: usize) -> Vec<f32> {
+        self.fwd.complex(x, &mut self.spec);
+        for c in self.spec.iter_mut() {
+            *c = realfft::num_complex::Complex::new(c.norm_sqr(), 0.0);
+        }
+        self.inv.run(&mut self.spec, &mut self.out);
+        let k = 1.0 / self.n as f32;
+        self.out[..=max_lag.min(self.n - 1)]
+            .iter()
+            .map(|v| v * k)
+            .collect()
+    }
+}
+
 /// Peak-follower envelope in dB at `hop` samples: instant attack, exponential release with `release_s`.
 pub fn peak_env_db(x: &[f32], fs: f32, hop: usize, release_s: f32) -> Vec<f32> {
     let k = (-1.0 / (release_s * fs)).exp();
