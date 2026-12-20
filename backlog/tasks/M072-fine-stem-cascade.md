@@ -2,10 +2,10 @@
 id: M072
 title: Fine stem separation cascade (drumsep, lead/backing vocals, guitar, keys)
 stage: S4
-status: todo
-owner: -
+status: in_progress
+owner: agent-M072
 depends: []
-branch: -
+branch: task/M072
 model: opus
 ---
 
@@ -47,3 +47,7 @@ automated `--approved` install. Record the choice, the sources, sizes and weight
 - docs/research/stems-fine.md: model comparison + choice + licences. `make check` green.
 
 ## Log
+- 2026-12-20 agent-M072: started. Plan: StemKind fine variants + parent(); StemTargets gains `fine`, `tree`,
+  `quality` (bleed_db/confidence), `failed` (all serde-default, no schema bump); sidecar protocol 2 with a
+  `fine` cascade request (coarse stems kept on child failure); mock cascade; Rust client/cache/provider with
+  `StemDepth::{Coarse,Fine}`; install.sh `--profile fine`; docs/research/stems-fine.md.
