@@ -263,6 +263,7 @@ impl Daemon {
             "stale": self.setup.last.is_some() && self.setup.last_gen != self.target_gen,
             "target": self.target.as_ref().map(|t| json!({"kind": t.kind, "label": t.label})),
             "stems": setup::stems_info(&self.cfg.state_dir),
+            "stem_tree": self.target.as_ref().and_then(|t| t.profile.stems.as_ref()).map(setup::stem_tree),
             "report": self.setup_report_value(),
         }))
     }

@@ -100,6 +100,36 @@ pub fn stems_info(state_dir: &Path) -> Value {
     }
 }
 
+/// The reference's stem tree for the GUI: every stem the separation kept (coarse and fine) with its parent, quality
+/// and whether setup measurements exist for it; plus failed cascade passes.
+pub fn stem_tree(t: &StemTargets) -> Value {
+    use mix_core::StemKind;
+    let mut stems = Vec::new();
+    for k in StemKind::ALL {
+        let coarse = t.stems.contains_key(&k);
+        let fine = t.fine.contains_key(&k);
+        if !coarse && !fine {
+            continue;
+        }
+        let q = t.quality.get(&k);
+        stems.push(json!({
+            "stem": format!("{k:?}"),
+            "path": k.path(),
+            "parent": k.parent().filter(|_| fine).map(|p| format!("{p:?}")),
+            "fine": fine,
+            "confidence": t.confidence(k),
+            "bleed_db": q.map(|q| q.bleed_db),
+            "measured": t.setup.contains_key(&k),
+        }));
+    }
+    json!({
+        "model": t.model,
+        "depth": if t.fine.is_empty() { "coarse" } else { "fine" },
+        "stems": stems,
+        "failed": t.failed,
+    })
+}
+
 /// Role (mix-sources id, e.g. `kick`) of a strip from its name and, when there is audio, its descriptor.
 pub fn classify_role(
     kb: &'static KnowledgeBase,
