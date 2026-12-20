@@ -252,7 +252,9 @@ impl Daemon {
             .setup
             .job
             .as_ref()
-            .map_or((Value::Null, Value::Null), |j| (json!(j.stage), json!(j.progress)));
+            .map_or((Value::Null, Value::Null), |j| {
+                (json!(j.stage), json!(j.progress))
+            });
         Ok(json!({
             "state": self.setup_state(),
             "stage": stage,
@@ -271,7 +273,9 @@ impl Daemon {
             .setup
             .job
             .as_ref()
-            .map_or((Value::Null, Value::Null), |j| (json!(j.stage), json!(j.progress)));
+            .map_or((Value::Null, Value::Null), |j| {
+                (json!(j.stage), json!(j.progress))
+            });
         json!({
             "state": self.setup_state(),
             "stage": stage,
@@ -425,7 +429,11 @@ impl Daemon {
     }
 
     /// "Separate finely": reload the current reference file with stems, or explain the install.
-    pub(super) fn setup_separate(&mut self, wait: bool, reply: &Reply) -> Option<Result<Value, String>> {
+    pub(super) fn setup_separate(
+        &mut self,
+        wait: bool,
+        reply: &Reply,
+    ) -> Option<Result<Value, String>> {
         let info = setup::stems_info(&self.cfg.state_dir);
         if info["installed"] != true {
             return Some(Err(format!(
@@ -458,7 +466,9 @@ impl Daemon {
         let res = self.load_reference(r).map(|mut v| {
             v["fine"] = json!(fine);
             if !fine {
-                v["note"] = json!("only the coarse profile is installed: drums/vocals are not split further");
+                v["note"] = json!(
+                    "only the coarse profile is installed: drums/vocals are not split further"
+                );
             }
             v
         });
@@ -482,7 +492,10 @@ fn run_job(
     let mut last_change = Instant::now();
     let filled = loop {
         let f = lock(&meters).capture_filled_s().unwrap_or(0.0);
-        let _ = tx.send(SetupMsg::Progress("capturing".into(), 0.6 * (f / secs).min(1.0)));
+        let _ = tx.send(SetupMsg::Progress(
+            "capturing".into(),
+            0.6 * (f / secs).min(1.0),
+        ));
         if f >= secs {
             break f;
         }
@@ -515,10 +528,7 @@ fn run_job(
         let _ = tx.send(SetupMsg::Progress("measuring".into(), 0.6 + 0.4 * p));
     });
     let res = if caps.is_empty() {
-        Err(format!(
-            "no strip had usable audio. {}",
-            notes.join("; ")
-        ))
+        Err(format!("no strip had usable audio. {}", notes.join("; ")))
     } else {
         Ok((caps, notes))
     };

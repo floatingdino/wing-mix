@@ -19,3 +19,4 @@ wing-mixd = { path = "../wing-mixd" }
 
 [dev-dependencies]
 hound = { workspace = true }
+mix-sim = { path = "../../crates/mix-sim" }

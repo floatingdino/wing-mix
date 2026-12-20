@@ -1,11 +1,12 @@
 //! Wing Mix headless CLI (analyse, match, dry-run against the simulator).
 //!
 //! Subcommands so far: `devices` (list audio input devices), `fixture info|excerpt|scan|align` (real multitrack
-//! fixture; `align` locates the fixtures/mixes references in the show), `profile <file>` (reference file -> TargetProfile JSON), `describe` (mix description -> TargetProfile),
+//! fixture; `align` locates the fixtures/mixes references in the show), `profile <file>` (reference file -> TargetProfile JSON), `describe` (mix description -> TargetProfile), `setup-report` (setup feedback from a multitrack recording, M075),
 //! `run` (headless daemon: console + input + reference/description + mode, events on stdout) and `ctl` (one
 //! request to a running wing-mixd, docs/control-protocol.md).
 
 mod daemon_cmds;
+mod setup_cmd;
 
 use mix_capture::list_input_devices;
 
@@ -273,7 +274,7 @@ fn profile(args: &[String]) -> i32 {
         let state = flag(args, "--state-dir")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(mix_stems::default_state_dir);
-        let sep = mix_stems::StemConfig::from_state_dir(&state).map(|c| {
+        let sep = wing_mixd::setup::stem_config(&state).map(|c| {
             mix_stems::StemSeparator::new(c)
                 .with_progress(|p| eprintln!("stems: {:.0}%", p * 100.0))
         });
@@ -471,6 +472,7 @@ fn main() {
         Some("fixture") => fixture(&args.collect::<Vec<_>>()),
         Some("profile") => profile(&args.collect::<Vec<_>>()),
         Some("describe") => describe(&args.collect::<Vec<_>>()),
+        Some("setup-report") => setup_cmd::run(&args.collect::<Vec<_>>()),
         Some("run") => daemon_cmds::run(&args.collect::<Vec<_>>()),
         Some("ctl") => daemon_cmds::ctl(&args.collect::<Vec<_>>()),
         Some("--version") | None => {

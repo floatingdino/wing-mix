@@ -49,7 +49,10 @@ impl Daemon {
         let sock = state.join("control.sock");
         let t0 = Instant::now();
         while wing_mixd::server::request(&sock, "ping", Duration::from_secs(2)).is_err() {
-            assert!(t0.elapsed() < Duration::from_secs(20), "daemon did not come up");
+            assert!(
+                t0.elapsed() < Duration::from_secs(20),
+                "daemon did not come up"
+            );
             std::thread::sleep(Duration::from_millis(50));
         }
         Daemon {
@@ -64,7 +67,8 @@ impl Daemon {
     }
 
     fn req(&self, v: Value) -> Value {
-        self.try_req(v.clone()).unwrap_or_else(|e| panic!("{v}: {e}"))
+        self.try_req(v.clone())
+            .unwrap_or_else(|e| panic!("{v}: {e}"))
     }
 }
 
@@ -98,7 +102,12 @@ fn write_fixture(dir: &Path) -> (PathBuf, PathBuf) {
     sim.seek(0);
     let r = sim.render(SECONDS, &[TapPoint::Main(1)]);
     let m = r.tap(TapPoint::Main(1)).unwrap();
-    let st: Vec<f32> = m.left.iter().zip(&m.right).flat_map(|(&l, &r)| [l, r]).collect();
+    let st: Vec<f32> = m
+        .left
+        .iter()
+        .zip(&m.right)
+        .flat_map(|(&l, &r)| [l, r])
+        .collect();
     let ref_path = dir.join("reference.wav");
     std::fs::write(&ref_path, mix_capture::wav::encode_f32(SR, 2, &st)).unwrap();
     (mt_path, ref_path)
@@ -139,9 +148,16 @@ fn setup_feedback_without_stems_says_so() {
     let rep = d.req(json!({"cmd": "setup_compute", "capture_s": 3, "wait": true}));
     assert_eq!(rep["depth"], "none");
     assert!(rep["channels"].as_array().unwrap().len() >= 8);
-    assert!(rep["channels"][0]["source"].is_string(), "roles are classified from the names");
     assert!(
-        rep["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().contains("stem")),
+        rep["channels"][0]["source"].is_string(),
+        "roles are classified from the names"
+    );
+    assert!(
+        rep["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n.as_str().unwrap().contains("stem")),
         "{}",
         rep["notes"]
     );
@@ -170,16 +186,23 @@ fn setup_flow(stems: Option<&str>) {
     assert_eq!(g["stems"]["installed"], stems.is_some());
     assert!(g["report"].is_null());
     assert!(d.try_req(json!({"cmd": "setup_compute"})).is_err());
-    assert!(d.try_req(json!({"cmd": "setup_apply", "ids": ["x"]})).is_err());
+    assert!(d
+        .try_req(json!({"cmd": "setup_apply", "ids": ["x"]}))
+        .is_err());
 
     d.req(json!({"cmd": "connect_console", "console": "sim",
         "sim": {"multitrack": mt, "names": TRACKS, "scene": "degraded", "speed": 0}}));
-    assert!(d.try_req(json!({"cmd": "setup_compute"})).is_err(), "no input yet");
+    assert!(
+        d.try_req(json!({"cmd": "setup_compute"})).is_err(),
+        "no input yet"
+    );
     d.req(json!({"cmd": "select_input", "source": "sim"}));
     assert!(d
         .try_req(json!({"cmd": "setup_compute", "capture_s": 0.5}))
         .is_err());
-    let t = d.req(json!({"cmd": "load_reference", "path": reference, "stems": stems.is_some(), "wait": true}));
+    let t = d.req(
+        json!({"cmd": "load_reference", "path": reference, "stems": stems.is_some(), "wait": true}),
+    );
     assert_eq!(t["info"]["has_stem_targets"], true, "{t}");
 
     let rep = d.req(json!({"cmd": "setup_compute", "capture_s": 4, "wait": true}));
@@ -205,7 +228,10 @@ fn setup_flow(stems: Option<&str>) {
     assert_eq!(st["setup"]["counts"]["items"], counts["items"]);
 
     // dismiss one item (persisted), then show it again
-    assert!(!all.is_empty(), "the degraded scene should have something to say: {rep}");
+    assert!(
+        !all.is_empty(),
+        "the degraded scene should have something to say: {rep}"
+    );
     let first = all[0]["id"].as_str().unwrap().to_string();
     let r = d.req(json!({"cmd": "setup_dismiss", "item": first}));
     assert_eq!(r["counts"]["dismissed"], 1);
@@ -213,9 +239,11 @@ fn setup_flow(stems: Option<&str>) {
     assert!(items(&g["report"])
         .iter()
         .any(|i| i["id"] == first.as_str() && i["dismissed"] == true));
-    assert!(std::fs::read_to_string(d.sock.with_file_name("setup-dismissed.json"))
-        .unwrap()
-        .contains(&first));
+    assert!(
+        std::fs::read_to_string(d.sock.with_file_name("setup-dismissed.json"))
+            .unwrap()
+            .contains(&first)
+    );
     d.req(json!({"cmd": "setup_dismiss", "item": first, "dismissed": false}));
     assert!(d
         .try_req(json!({"cmd": "setup_dismiss", "item": "setup:nope:x"}))
@@ -224,14 +252,20 @@ fn setup_flow(stems: Option<&str>) {
     // apply an actuatable, confirmation-free item directly (observe mode): written, journaled, undoable
     let pick = all.iter().find(|i| {
         i["actuation"]["type"] == "actuatable"
-            && i["actuation"]["needs_confirmation"].as_array().unwrap().is_empty()
+            && i["actuation"]["needs_confirmation"]
+                .as_array()
+                .unwrap()
+                .is_empty()
     });
     let Some(pick) = pick else {
         eprintln!("no actuatable item in this report: apply path not exercised");
         return;
     };
     let id = pick["id"].as_str().unwrap();
-    let changes = pick["actuation"]["action"]["changes"].as_array().unwrap().clone();
+    let changes = pick["actuation"]["action"]["changes"]
+        .as_array()
+        .unwrap()
+        .clone();
     let ids: Vec<Value> = changes.iter().map(|c| c["param"].clone()).collect();
     let before = d.req(json!({"cmd": "params", "ids": ids}));
     let r = d.req(json!({"cmd": "setup_apply", "ids": [id]}));
@@ -245,9 +279,18 @@ fn setup_flow(stems: Option<&str>) {
             break;
         }
         if t0.elapsed() > Duration::from_secs(30) {
-            let log = std::fs::read_to_string(d.sock.with_file_name("events.jsonl")).unwrap_or_default();
-            let tail: Vec<&str> = log.lines().rev().filter(|l| l.contains("actuator")).take(12).collect();
-            panic!("item not applied: {r}\nbefore {before}\nnow {now}\n{}", tail.join("\n"));
+            let log =
+                std::fs::read_to_string(d.sock.with_file_name("events.jsonl")).unwrap_or_default();
+            let tail: Vec<&str> = log
+                .lines()
+                .rev()
+                .filter(|l| l.contains("actuator"))
+                .take(12)
+                .collect();
+            panic!(
+                "item not applied: {r}\nbefore {before}\nnow {now}\n{}",
+                tail.join("\n")
+            );
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -272,8 +315,14 @@ fn separate_explains_the_install_when_no_stems_are_installed() {
     let d = Daemon::start(&dir, None);
     let g = d.req(json!({"cmd": "setup_get"}));
     assert_eq!(g["stems"]["installed"], false);
-    assert!(g["stems"]["hint"].as_str().unwrap().contains("--profile fine"));
+    assert!(g["stems"]["hint"]
+        .as_str()
+        .unwrap()
+        .contains("--profile fine"));
     let e = d.try_req(json!({"cmd": "setup_separate"})).unwrap_err();
-    assert!(e.contains("tools/stems/install.sh --profile fine --approved"), "{e}");
+    assert!(
+        e.contains("tools/stems/install.sh --profile fine --approved"),
+        "{e}"
+    );
     d.req(json!({"cmd": "quit"}));
 }

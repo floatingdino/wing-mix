@@ -137,7 +137,10 @@ pub fn measure(
         let name = names.get(id).cloned().unwrap_or_else(|| id.to_string());
         let peak = a.iter().fold(0.0f32, |m, x| m.max(x.abs()));
         if (a.len() as f64) < MIN_CAPTURE_S * sample_rate as f64 {
-            notes.push(format!("{name}: only {:.1} s captured, skipped", a.len() as f64 / sample_rate as f64));
+            notes.push(format!(
+                "{name}: only {:.1} s captured, skipped",
+                a.len() as f64 / sample_rate as f64
+            ));
             continue;
         }
         if peak < SILENT_PEAK {
@@ -269,7 +272,10 @@ pub fn report_json(c: &Computed, dismissed: &BTreeSet<String>) -> Value {
 /// `{items, actuatable, advisory, dismissed, channels}` (undismissed items are `open`).
 pub fn counts(r: &SetupReport, dismissed: &BTreeSet<String>) -> Value {
     let items: Vec<_> = r.items().collect();
-    let open: Vec<_> = items.iter().filter(|i| !dismissed.contains(&i.id)).collect();
+    let open: Vec<_> = items
+        .iter()
+        .filter(|i| !dismissed.contains(&i.id))
+        .collect();
     json!({
         "items": items.len(),
         "open": open.len(),
@@ -339,10 +345,7 @@ pub fn load_multitrack(path: &Path) -> Result<(Multitrack, Vec<String>), String>
         let mut files: Vec<PathBuf> = std::fs::read_dir(path)
             .map_err(|e| format!("{}: {e}", path.display()))?
             .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| {
-                p.extension()
-                    .is_some_and(|x| x.eq_ignore_ascii_case("wav"))
-            })
+            .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("wav")))
             .collect();
         files.sort();
         for f in files {
@@ -397,7 +400,11 @@ pub fn load_multitrack(path: &Path) -> Result<(Multitrack, Vec<String>), String>
         return Err(format!("{}: no WAV tracks found", path.display()));
     }
     if tracks.len() > 40 {
-        return Err(format!("{}: {} tracks (at most 40)", path.display(), tracks.len()));
+        return Err(format!(
+            "{}: {} tracks (at most 40)",
+            path.display(),
+            tracks.len()
+        ));
     }
     Ok((
         Multitrack {
@@ -518,7 +525,9 @@ pub fn markdown(c: &Computed, reference: &str) -> String {
         ReferenceDepth::Coarse => "coarse stems (drums / bass / vocals / other)",
         ReferenceDepth::None => "no stems (gain staging only)",
     };
-    s.push_str(&format!("# Setup feedback\n\nReference: {reference}\n\nSeparation depth: {depth}\n\n"));
+    s.push_str(&format!(
+        "# Setup feedback\n\nReference: {reference}\n\nSeparation depth: {depth}\n\n"
+    ));
     let item = |s: &mut String, i: &mix_engine::setup::AdviceItem| {
         let how = match &i.actuation {
             Actuation::Actuatable {
@@ -557,14 +566,17 @@ pub fn markdown(c: &Computed, reference: &str) -> String {
         }
     };
     for ch in &r.channels {
-        let stem = ch.stem.as_ref().map_or("no matching stem".to_string(), |m| {
-            format!(
-                "{:?}{}, stem confidence {:.0}%",
-                m.stem,
-                if m.fine { "" } else { " (coarse parent)" },
-                m.stem_confidence * 100.0
-            )
-        });
+        let stem = ch
+            .stem
+            .as_ref()
+            .map_or("no matching stem".to_string(), |m| {
+                format!(
+                    "{:?}{}, stem confidence {:.0}%",
+                    m.stem,
+                    if m.fine { "" } else { " (coarse parent)" },
+                    m.stem_confidence * 100.0
+                )
+            });
         s.push_str(&format!(
             "## {} ({}) - {}\n\n",
             ch.name,

@@ -1892,6 +1892,7 @@ dependencies = [
  "mix-knowledge",
  "mix-llm",
  "mix-reference",
+ "mix-sim",
  "mix-stems",
  "serde_json",
  "wing-mixd",
