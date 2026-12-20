@@ -92,3 +92,4 @@ Source of truth is each task file's header. `python3 tools/backlog.py --ready` l
 | M074 | Per-channel setup feedback engine | M072, M073 | opus |
 | M075 | Setup feedback in GUI, daemon protocol, CLI | M074 | sonnet |
 | M076 | Evaluate fine stems + setup feedback on fixtures | M074 | opus |
+| M077 | Flaky inproc remap test | - | sonnet |
