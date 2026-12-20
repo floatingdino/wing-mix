@@ -50,3 +50,22 @@ make app
 WINGMIX_STATE_DIR=/tmp/wmx-slots WINGMIX_DEMO=/tmp/wmx-fix WINGMIX_SLOTS_SHOT=1 WINGMIX_SHOTS=docs/user \
   apps/WingMix/build/WingMix.app/Contents/MacOS/WingMix
 ```
+
+## Setup feedback (M075)
+
+`setup.png`: the Setup screen after *Separate finely* and *Measure my channels* on the demo session: the reference's
+stem tree (confidence and bleed per stem, and which of your channels each stem is compared with), one card per
+channel with its items grouped (tuning and damping, gain staging, channel strip, drive, FX), your numbers next to the
+reference's, *Apply* / *Dismiss* or an *Advisory* badge. `setup-install.png`: what *Separate finely* says on a
+machine without the fine profile (nothing is downloaded until you run the command yourself). The screenshots use the
+stdlib **mock** stem sidecar (band-split stand-ins, no model weights), so the stem tree and numbers show the
+mechanics, not real separation quality. Regenerate:
+
+```sh
+cargo build --release -p wing-mixd --example make_fixture && target/release/examples/make_fixture /tmp/wmx-fix 8
+make app
+WINGMIX_STATE_DIR=/tmp/wmx-setup WINGMIX_STEMS_MOCK_DIR=$PWD/tools/stems WINGMIX_DEMO=/tmp/wmx-fix \
+  WINGMIX_SETUP_SHOT=1 WINGMIX_SHOTS=docs/user apps/WingMix/build/WingMix.app/Contents/MacOS/WingMix
+```
+
+Offline: `wing-mix-cli setup-report ref.wav --multitrack ./show-recording --scene show.snap --format md`.

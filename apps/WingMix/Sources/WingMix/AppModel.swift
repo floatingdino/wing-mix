@@ -116,6 +116,8 @@ final class AppModel {
     var captureSeconds = 8.0
     /// The explanation under "Separate finely" when the fine profile is not installed.
     var showSeparateHelp = false
+    /// Screenshot mode: keep `setup` as set.
+    var frozenSetup = false
     /// Items waiting for the user to confirm the remit confirmations they need.
     var pendingSetupApply: [String] = []
     var pendingSetupKeys: [String] = []
@@ -417,6 +419,7 @@ final class AppModel {
     var separateAdvice: SeparateAdvice { SetupLogic.separateAdvice(setup?.stems ?? status?.setup?.stems) }
 
     func refreshSetup() async {
+        guard !frozenSetup else { return }
         if let st = try? await client.call(SetupState.self, "setup_get") { setup = st }
     }
 
