@@ -80,6 +80,16 @@ pub const NOTE_VALUES: [(f32, &str); 12] = [
     (4.0, "1/1"),
 ];
 
+/// Length of a note value (`"1/8D"`, as [`note_value`] names them) in quarter notes.
+pub fn note_quarters(name: &str) -> Option<f32> {
+    NOTE_VALUES.iter().find(|(_, n)| *n == name).map(|(v, _)| *v)
+}
+
+/// Milliseconds of a note value at `bpm`.
+pub fn note_ms(name: &str, bpm: f32) -> Option<f32> {
+    Some(note_quarters(name)? * 60_000.0 / bpm)
+}
+
 /// Nearest note value of a delay time at `bpm`: (name, quarter-note fraction, error in % of the note value).
 pub fn note_value(delay_s: f32, bpm: f32) -> (&'static str, f32, f32) {
     let q = delay_s * bpm / 60.0;
@@ -112,5 +122,7 @@ mod tests {
         assert!(e.abs() < 1e-3);
         assert_eq!(note_value(0.5, 120.0).0, "1/4");
         assert_eq!(note_value(0.25, 120.0).0, "1/8");
+        assert!((note_ms("1/8D", 120.0).unwrap() - 375.0).abs() < 1e-3);
+        assert!(note_ms("1/7", 120.0).is_none());
     }
 }

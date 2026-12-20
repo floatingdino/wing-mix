@@ -701,6 +701,7 @@ dependencies = [
  "mix-fixtures",
  "mix-knowledge",
  "mix-reference",
+ "mix-setup",
  "mix-sim",
  "mix-sources",
  "mix-stems",
