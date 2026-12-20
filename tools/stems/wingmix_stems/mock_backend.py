@@ -62,3 +62,52 @@ def separate(input_wav, out_dir, model, device, progress):
         paths[n] = p
     progress(1.0)
     return paths, VERSION, "cpu"
+
+
+# --- fine cascade (M072) ---------------------------------------------------------------------------------------
+# Each pass band-splits its input among the model's stem names, ordered by a nominal frequency per name (cut-offs at
+# the geometric mean of neighbours), so the outputs sum exactly to the pass input and every stem is deterministic.
+# WINGMIX_STEMS_MOCK_FAIL_PASS=<id>[,<id>...] makes those passes raise (partial-failure tests).
+NOMINAL_HZ = {
+    "kick": 55.0, "bass": 80.0, "toms": 150.0, "snare": 250.0, "other": 330.0, "piano": 450.0,
+    "guitar": 700.0, "vocals": 1500.0, "instrumental": 2500.0, "drums": 6000.0, "hh": 8000.0,
+    "ride": 10000.0, "crash": 12000.0,
+}
+
+
+def run_pass(p, input_wav, pass_dir, device, progress):
+    fail = [x for x in os.environ.get("WINGMIX_STEMS_MOCK_FAIL_PASS", "").split(",") if x]
+    if p["id"] in fail:
+        raise RuntimeError("mock pass failure (%s)" % p["id"])
+    mode = os.environ.get("WINGMIX_STEMS_MOCK_MODE", "")
+    if p["input"] == "mix" and mode:
+        if mode == "error":
+            raise RuntimeError("mock failure")
+        progress(0.0)
+        if mode == "crash":
+            os._exit(3)
+        if mode == "hang":
+            child = subprocess.Popen(["sleep", "300"])
+            with open(os.path.join(os.path.dirname(pass_dir), "child.pid"), "w") as f:
+                f.write(str(child.pid))
+            while True:
+                time.sleep(1)
+    names = sorted(dict.fromkeys(p["outputs"]), key=lambda n: (NOMINAL_HZ.get(n.lower(), 1000.0), n))
+    cuts = [math.sqrt(NOMINAL_HZ.get(a.lower(), 1000.0) * NOMINAL_HZ.get(b.lower(), 1000.0))
+            for a, b in zip(names, names[1:])]
+    sr, _, chans = read_wav(input_wav)
+    out = {n: [] for n in names}
+    for x in chans:
+        lows = [_lowpass(x, sr, fc) for fc in cuts] + [x]
+        prev = [0.0] * len(x)
+        for n, lo in zip(names, lows):
+            out[n].append([b - a for a, b in zip(prev, lo)])
+            prev = lo
+    progress(0.5)
+    paths = {}
+    for n in names:
+        f = os.path.join(pass_dir, "out_(%s)_mock.wav" % n)
+        write_wav_f32(f, sr, out[n])
+        paths[n] = f
+    progress(1.0)
+    return paths, VERSION, "cpu"

@@ -51,3 +51,7 @@ automated `--approved` install. Record the choice, the sources, sizes and weight
   `quality` (bleed_db/confidence), `failed` (all serde-default, no schema bump); sidecar protocol 2 with a
   `fine` cascade request (coarse stems kept on child failure); mock cascade; Rust client/cache/provider with
   `StemDepth::{Coarse,Fine}`; install.sh `--profile fine`; docs/research/stems-fine.md.
+- 2026-12-20 agent-M072: sidecar cascade done (protocol 2): `wingmix_stems/cascades.json` (specs `fine`,
+  `fine-demucs`; single source for sidecar, install.sh, Rust), `cascade.py` (executor, grouping, level fix,
+  partial failure), `audioops.py`, `separator_backend.py` (audio-separator, untested without weights),
+  mock `run_pass`; stdlib tests `tools/stems/tests` (6 pass). Next: pyproject/install.sh, then Rust.
