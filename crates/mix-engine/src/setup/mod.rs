@@ -211,6 +211,9 @@ pub enum Actuation {
         phase: String,
         /// Remit confirmation keys needed first (empty = allowed now).
         needs_confirmation: Vec<String>,
+        /// The remit envelope limits this step short of the recommendation (apply again once it has settled).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limited: Option<String>,
     },
     /// Needs a human (instrument, amp, mic, patch) or is outside the remit.
     Advisory { reason: String },
@@ -331,6 +334,7 @@ impl SetupReport {
                     action,
                     phase,
                     needs_confirmation,
+                    ..
                 } = &i.actuation
                 else {
                     return None;
@@ -422,33 +426,40 @@ pub(crate) fn match_stem<'t>(
     let usable = |k: StemKind| -> Option<(&'t StemSetup, f32)> {
         let s = t.setup.get(&k)?;
         (s.summary.version == SETUP_SUMMARY_VERSION).then_some(())?;
-        Some((s, t.confidence(k).unwrap_or(1.0)))
+        Some((s, t.quality.get(&k).map_or(1.0, |q| q.confidence)))
     };
-    let pick = |k: StemKind, is_fine: bool, factor: f32, allowed: Allowed, notes: &mut Vec<String>| {
-        let (s, c) = usable(k)?;
-        if c < cfg.min_stem_confidence {
-            notes.push(format!(
+    let pick =
+        |k: StemKind, is_fine: bool, factor: f32, allowed: Allowed, notes: &mut Vec<String>| {
+            let (s, c) = usable(k)?;
+            if c < cfg.min_stem_confidence {
+                notes.push(format!(
                 "reference {} stem confidence {c:.2} is below {:.2} (bleed/absent): not compared",
                 k.path(),
                 cfg.min_stem_confidence
             ));
-            return None;
-        }
-        Some((
-            StemMatch {
-                stem: k,
-                fine: is_fine,
-                factor,
-                stem_confidence: c,
-            },
-            s,
-            allowed,
-        ))
-    };
+                return None;
+            }
+            Some((
+                StemMatch {
+                    stem: k,
+                    fine: is_fine,
+                    factor,
+                    stem_confidence: c,
+                },
+                s,
+                allowed,
+            ))
+        };
     if let Some(f) = fine {
         if t.setup.contains_key(&f) {
             // a stem below the confidence floor is not replaced by its noisier parent
-            return pick(f, true, if role == "snare_bottom" { 0.7 } else { 1.0 }, Allowed::ALL, notes);
+            return pick(
+                f,
+                true,
+                if role == "snare_bottom" { 0.7 } else { 1.0 },
+                Allowed::ALL,
+                notes,
+            );
         }
     }
     // coarse fallback
@@ -564,6 +575,10 @@ impl Ctx<'_> {
                 reason: "already set: nothing to change on the console".into(),
             };
         }
+        let requested: Vec<(ParamId, Value)> = changes
+            .iter()
+            .map(|c| (c.param.clone(), c.to.clone()))
+            .collect();
         let cand = Candidate {
             phase: kind.phase(),
             strip: strip.clone(),
@@ -582,14 +597,29 @@ impl Ctx<'_> {
             cand,
             &self.plan_cfg,
         ) {
-            Ok(crate::plan::Checked { cand, confirm }) => Actuation::Actuatable {
-                action: Action {
-                    label: cand.label,
-                    changes: cand.changes,
-                },
-                phase: PHASES[kind.phase()].into(),
-                needs_confirmation: confirm,
-            },
+            Ok(crate::plan::Checked { cand, confirm }) => {
+                let short: Vec<String> = requested
+                    .iter()
+                    .filter_map(|(p, v)| {
+                        let got = cand.changes.iter().find(|c| &c.param == p)?;
+                        (got.to != *v).then(|| format!("{p} {} instead of {}", got.to, v))
+                    })
+                    .collect();
+                Actuation::Actuatable {
+                    action: Action {
+                        label: cand.label,
+                        changes: cand.changes,
+                    },
+                    phase: PHASES[kind.phase()].into(),
+                    needs_confirmation: confirm,
+                    limited: (!short.is_empty()).then(|| {
+                        format!(
+                            "the remit envelope limits this step ({}); apply again once it has settled",
+                            short.join(", ")
+                        )
+                    }),
+                }
+            }
             Err(e) => Actuation::Advisory {
                 reason: format!("outside the remit: {e}"),
             },
@@ -633,7 +663,8 @@ pub fn report(input: &SetupInput<'_>, kb: &KnowledgeBase, cfg: &SetupConfig) -> 
     let fx = fx::advise(&ctx, &fx_wants, &mut channels);
     for c in &mut channels {
         c.items.retain(|i| i.confidence >= cfg.min_confidence);
-        c.items.sort_by(|a, b| a.kind.cmp(&b.kind).then(a.id.cmp(&b.id)));
+        c.items
+            .sort_by(|a, b| a.kind.cmp(&b.kind).then(a.id.cmp(&b.id)));
     }
     let fx = fx
         .into_iter()
@@ -664,4 +695,3 @@ pub(crate) fn hz(f: f32) -> String {
         format!("{f:.0} Hz")
     }
 }
-

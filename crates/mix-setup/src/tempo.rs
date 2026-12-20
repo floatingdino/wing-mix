@@ -82,7 +82,10 @@ pub const NOTE_VALUES: [(f32, &str); 12] = [
 
 /// Length of a note value (`"1/8D"`, as [`note_value`] names them) in quarter notes.
 pub fn note_quarters(name: &str) -> Option<f32> {
-    NOTE_VALUES.iter().find(|(_, n)| *n == name).map(|(v, _)| *v)
+    NOTE_VALUES
+        .iter()
+        .find(|(_, n)| *n == name)
+        .map(|(v, _)| *v)
 }
 
 /// Milliseconds of a note value at `bpm`.

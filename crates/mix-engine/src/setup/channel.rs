@@ -1,7 +1,7 @@
 //! Per-channel items: gain staging, drum tuning/damping, low cut, EQ, compressor, gate, drive.
 
 use mix_core::action::ParamChange;
-use mix_core::setup::{DynamicsSummary, StemSetup};
+use mix_core::setup::{DynamicsSummary, SetupSummary, StemSetup};
 use mix_core::value::Value;
 use mix_core::StemTargets;
 use mix_setup::eqfit::{self, Band, EqFitOptions};
@@ -10,8 +10,8 @@ use mix_setup::Instrument;
 
 use super::fx::Want;
 use super::{
-    hz, item_id, match_stem, th, Actuation, AdviceItem, AdviceKind, CaptureTap,
-    ChannelAdvice, ChannelCapture, Ctx, Evidence,
+    hz, item_id, match_stem, th, Actuation, AdviceItem, AdviceKind, CaptureTap, ChannelAdvice,
+    ChannelCapture, Ctx, Evidence,
 };
 use crate::plan::state::{BandKind, BandSlot, EqSettings};
 use crate::plan::StripSettings;
@@ -88,10 +88,7 @@ fn level_offset_db(c: &ChannelCapture, set: &StripSettings) -> f32 {
     match c.tap {
         CaptureTap::Input => 0.0,
         CaptureTap::Processed => {
-            let makeup = set
-                .dynamics
-                .filter(|d| d.on)
-                .map_or(0.0, |d| d.makeup_db);
+            let makeup = set.dynamics.filter(|d| d.on).map_or(0.0, |d| d.makeup_db);
             (set.fader_db.unwrap_or(0.0) + makeup) as f32
         }
     }
@@ -250,9 +247,15 @@ fn drum(ctx: &Ctx<'_>, c: &ChannelCapture, stem: &StemSetup, factor: f32, adv: &
         let lim = th::RING_RATIO.powf(s);
         if ratio > lim || ratio < 1.0 / lim {
             let (what, how) = if ratio < 1.0 {
-                ("shorter", "more damping (gel / O-ring / a muffled reso head)")
+                (
+                    "shorter",
+                    "more damping (gel / O-ring / a muffled reso head)",
+                )
             } else {
-                ("longer", "less damping (remove gel / muffling) or open the gate later")
+                (
+                    "longer",
+                    "less damping (remove gel / muffling) or open the gate later",
+                )
             };
             adv.items.push(AdviceItem {
                 id: item_id(&c.strip, "drum.damping"),
@@ -417,7 +420,12 @@ fn tone(
         let rec = (fc * 0.8).clamp(20.0, 400.0);
         let cur = set.lowcut;
         let ev = vec![
-            Evidence::num("low corner", Some(fc as f64), low_corner(&y).map(f64::from), "Hz"),
+            Evidence::num(
+                "low corner",
+                Some(fc as f64),
+                low_corner(&y).map(f64::from),
+                "Hz",
+            ),
             Evidence::num(
                 "energy below the corner",
                 Some(low_share_db(&r.ltas_db, fc) as f64),
@@ -470,7 +478,12 @@ fn tone(
                     reason: "this strip has no low cut".into(),
                 }
             } else {
-                ctx.actuation(AdviceKind::LowCut, &c.strip, &format!("low cut {} on {}", hz(rec), c.strip), changes)
+                ctx.actuation(
+                    AdviceKind::LowCut,
+                    &c.strip,
+                    &format!("low cut {} on {}", hz(rec), c.strip),
+                    changes,
+                )
             };
             adv.items.push(AdviceItem {
                 id: item_id(&c.strip, "lowcut"),
@@ -493,7 +506,13 @@ fn tone(
             *v += cut.mag_db(FS, *f);
         }
     }
-    let lo_f = fc.unwrap_or(30.0).max(30.0) * 1.1;
+    let mut lo_f = fc.unwrap_or(30.0).max(30.0) * 1.1;
+    // a drum tuned differently from the reference shows up as a spectral peak in the wrong place: that is tuning
+    // advice (the drum key), not an EQ move, so the fit starts above the region around both fundamentals
+    if adv.items.iter().any(|i| i.kind == AdviceKind::DrumTuning) {
+        let f0 = |s: &SetupSummary| s.drum.as_ref().map_or(0.0f32, |d| d.fundamental_hz);
+        lo_f = lo_f.max(f0(&c.summary).max(f0(&stem.summary)) * 2.0);
+    }
     let my = y.iter().cloned().fold(f32::MIN, f32::max);
     let mr = r.ltas_db.iter().cloned().fold(f32::MIN, f32::max);
     let w: Vec<f32> = freqs
@@ -549,7 +568,11 @@ fn tone(
             shape,
             g_app,
             hz(f),
-            if g > g_app { " (boost capped: cut elsewhere first)" } else { "" }
+            if g > g_app {
+                " (boost capped: cut elsewhere first)"
+            } else {
+                ""
+            }
         );
         let actuation = match set.eq.as_ref() {
             None => Actuation::Advisory {
@@ -646,10 +669,12 @@ fn eq_changes(
         v
     };
     if let Some(slot) = shelf_slot {
-        if let Some(cur) = eq
-            .band(slot)
-            .filter(|x| matches!(x.kind, BandKind::Shelf | BandKind::LowShelf | BandKind::HighShelf))
-        {
+        if let Some(cur) = eq.band(slot).filter(|x| {
+            matches!(
+                x.kind,
+                BandKind::Shelf | BandKind::LowShelf | BandKind::HighShelf
+            )
+        }) {
             if !used.contains(&slot) {
                 used.push(slot);
                 let active = cur.gain_db.abs() > 0.3;
@@ -670,7 +695,9 @@ fn eq_changes(
     let peaks: Vec<(BandSlot, crate::plan::state::EqBand)> = eq
         .bands
         .iter()
-        .filter(|(s, x)| matches!(s, BandSlot::Peak(_)) && x.kind == BandKind::Peq && !used.contains(s))
+        .filter(|(s, x)| {
+            matches!(s, BandSlot::Peak(_)) && x.kind == BandKind::Peq && !used.contains(s)
+        })
         .copied()
         .collect();
     if let Some((slot, cur)) = peaks
@@ -687,7 +714,16 @@ fn eq_changes(
         out.extend(set_band(*slot, None, None, cur.gain_db + g));
         return Some(out);
     }
-    let (slot, _) = peaks.iter().find(|(_, x)| x.gain_db.abs() <= 0.3)?;
+    // the free bell already nearest the frequency (smallest move; remit envelopes limit frequency travel)
+    let (slot, _) = peaks
+        .iter()
+        .filter(|(_, x)| x.gain_db.abs() <= 0.3)
+        .min_by(|a, b| {
+            (a.1.freq_hz / f)
+                .log2()
+                .abs()
+                .total_cmp(&(b.1.freq_hz / f).log2().abs())
+        })?;
     used.push(*slot);
     out.extend(set_band(*slot, Some(f), Some(q), g));
     Some(out)
@@ -696,7 +732,10 @@ fn eq_changes(
 // ---------------------------------------------------------------------------------------------- dynamics
 
 /// Reference dynamics for the capture's section (falls back to the whole stem).
-fn ref_dynamics<'s>(c: &ChannelCapture, stem: &'s StemSetup) -> (&'s DynamicsSummary, Option<String>) {
+fn ref_dynamics<'s>(
+    c: &ChannelCapture,
+    stem: &'s StemSetup,
+) -> (&'s DynamicsSummary, Option<String>) {
     match c.section.as_deref().and_then(|l| stem.section(l)) {
         Some(sec) => (&sec.dynamics, Some(sec.label.clone())),
         None => (&stem.summary.dynamics, None),
@@ -736,7 +775,11 @@ fn compressor(
         return;
     }
     let cf = conf(r.comp_confidence, y.comp_confidence, factor)
-        * if c.tap == CaptureTap::Processed { 1.0 } else { 0.9 };
+        * if c.tap == CaptureTap::Processed {
+            1.0
+        } else {
+            0.9
+        };
     let delta = r.comp_score - y.comp_score;
     let lim = th::COMP_SCORE * s;
     let sec_txt = section
@@ -756,7 +799,12 @@ fn compressor(
             Some(y.gr_proxy_db as f64),
             "dB",
         ),
-        Evidence::num("crest", Some(r.crest_db as f64), Some(y.crest_db as f64), "dB"),
+        Evidence::num(
+            "crest",
+            Some(r.crest_db as f64),
+            Some(y.crest_db as f64),
+            "dB",
+        ),
     ];
     let level = c.summary.gain.active_rms_dbfs - level_offset_db(c, set);
     let item = if delta > lim {
@@ -764,13 +812,17 @@ fn compressor(
         let (changes, what) = match d {
             Some(d) if d.on => {
                 let ratio = (d.ratio * 1.5).max(d.ratio + 1.0);
-                let thr = d.threshold_db - ((r.gr_proxy_db - y.gr_proxy_db).clamp(3.0, 10.0)) as f64;
+                let thr =
+                    d.threshold_db - ((r.gr_proxy_db - y.gr_proxy_db).clamp(3.0, 10.0)) as f64;
                 (
                     vec![
                         ctx.value(&c.strip, "dyn/ratio", Value::Float(ratio)),
                         ctx.value(&c.strip, "dyn/threshold", Value::Float(thr)),
                     ],
-                    format!("more compression: ratio {:.1} → {ratio:.1}, threshold {:.0} → {thr:.0} dB", d.ratio, d.threshold_db),
+                    format!(
+                        "more compression: ratio {:.1} → {ratio:.1}, threshold {:.0} → {thr:.0} dB",
+                        d.ratio, d.threshold_db
+                    ),
                 )
             }
             Some(_) => {
@@ -792,13 +844,19 @@ fn compressor(
         match d {
             Some(d) if d.on => {
                 let ratio = (d.ratio / 2.0).max(1.5);
-                let thr = d.threshold_db + ((y.gr_proxy_db - r.gr_proxy_db).clamp(3.0, 12.0)) as f64;
+                let thr =
+                    d.threshold_db + ((y.gr_proxy_db - r.gr_proxy_db).clamp(3.0, 12.0)) as f64;
                 Some((
                     vec![
                         ctx.value(&c.strip, "dyn/ratio", Value::Float(ratio)),
                         ctx.value(&c.strip, "dyn/threshold", Value::Float(thr.min(0.0))),
                     ],
-                    format!("less compression: ratio {:.1} → {ratio:.1}, threshold {:.0} → {:.0} dB", d.ratio, d.threshold_db, thr.min(0.0)),
+                    format!(
+                        "less compression: ratio {:.1} → {ratio:.1}, threshold {:.0} → {:.0} dB",
+                        d.ratio,
+                        d.threshold_db,
+                        thr.min(0.0)
+                    ),
                     "yours is more compressed than the reference",
                 ))
             }
@@ -825,7 +883,12 @@ fn compressor(
                 reason: "compressor params not available".into(),
             }
         } else {
-            ctx.actuation(AdviceKind::Compressor, &c.strip, &format!("compressor on {}: {what}", c.strip), changes)
+            ctx.actuation(
+                AdviceKind::Compressor,
+                &c.strip,
+                &format!("compressor on {}: {what}", c.strip),
+                changes,
+            )
         };
         adv.items.push(AdviceItem {
             id: item_id(&c.strip, "comp"),
@@ -849,9 +912,15 @@ fn compressor(
         let diff = rt - yt;
         let lim = th::ATTACK_DB * s;
         let new = if diff > lim {
-            Some(((d.attack_ms * 2.0).clamp(5.0, 120.0), "slower attack: let more transient through"))
+            Some((
+                (d.attack_ms * 2.0).clamp(5.0, 120.0),
+                "slower attack: let more transient through",
+            ))
         } else if diff < -lim - 1.0 {
-            Some(((d.attack_ms / 2.0).clamp(0.5, 50.0), "faster attack: the reference tames the transients"))
+            Some((
+                (d.attack_ms / 2.0).clamp(0.5, 50.0),
+                "faster attack: the reference tames the transients",
+            ))
         } else {
             None
         };
@@ -943,7 +1012,12 @@ fn gate(
                 reason: "no standard gate (GATE model) on this strip".into(),
             }
         } else {
-            ctx.actuation(AdviceKind::Gate, &c.strip, &format!("gate on {}", c.strip), changes)
+            ctx.actuation(
+                AdviceKind::Gate,
+                &c.strip,
+                &format!("gate on {}", c.strip),
+                changes,
+            )
         };
         adv.items.push(AdviceItem {
             id: item_id(&c.strip, "gate"),
@@ -975,7 +1049,12 @@ fn gate(
         let mut changes: Vec<ParamChange> = Vec::new();
         changes.extend(ctx.value(&c.strip, "gate/release", Value::Float(release)));
         changes.extend(ctx.value(&c.strip, "gate/range", Value::Float(gs.range_db.min(20.0))));
-        let actuation = ctx.actuation(AdviceKind::Gate, &c.strip, &format!("gate release on {}", c.strip), changes);
+        let actuation = ctx.actuation(
+            AdviceKind::Gate,
+            &c.strip,
+            &format!("gate release on {}", c.strip),
+            changes,
+        );
         adv.items.push(AdviceItem {
             id: item_id(&c.strip, "gate"),
             kind: AdviceKind::Gate,
@@ -1018,7 +1097,9 @@ fn drive(c: &ChannelCapture, stem: &StemSetup, factor: f32, adv: &mut ChannelAdv
     let role = c.source.as_deref().unwrap_or("");
     let how = match (more, role) {
         (true, "bass_di") => "use the amp/drive channel (or a drive pedal) instead of the clean DI",
-        (true, "lead_vocal" | "backing_vocal") => "more saturation (a drive/tape insert, or the singer pushes)",
+        (true, "lead_vocal" | "backing_vocal") => {
+            "more saturation (a drive/tape insert, or the singer pushes)"
+        }
         (true, _) => "more amp gain / a drive pedal",
         (false, _) => "less amp gain (or a cleaner channel)",
     };
@@ -1030,7 +1111,8 @@ fn drive(c: &ChannelCapture, stem: &StemSetup, factor: f32, adv: &mut ChannelAdv
             "{}: the reference is {} ({:.1}), yours {} ({:.1}): {how}; don't fix this with EQ",
             c.name, r.class, r.score, y.class, y.score
         ),
-        detail: "drive class from harmonic slope, odd/even balance, crest, sustain and flatness".into(),
+        detail: "drive class from harmonic slope, odd/even balance, crest, sustain and flatness"
+            .into(),
         evidence: vec![Evidence::num(
             "drive score",
             Some(r.score as f64),

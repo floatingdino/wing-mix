@@ -1538,9 +1538,9 @@ impl<'k> Controller<'k> {
             let min = self.cfg.converge_min_gain;
             let worthwhile = min > 0.0 && self.since_best < self.cfg.no_progress_cycles && {
                 let has = |c: &Self| {
-                    c.plan.iter().any(|b| {
-                        b.worthwhile(min) && c.guard.check(&b.mv, c.now, &c.cfg).is_ok()
-                    })
+                    c.plan
+                        .iter()
+                        .any(|b| b.worthwhile(min) && c.guard.check(&b.mv, c.now, &c.cfg).is_ok())
                 };
                 let mut fresh = false;
                 if let Some(reason) = self.replan.take() {

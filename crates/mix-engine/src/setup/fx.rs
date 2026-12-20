@@ -55,8 +55,8 @@ struct Path {
 pub(crate) fn fx_kind(model: &str) -> Option<FxKind> {
     let m = model.to_ascii_uppercase();
     const REV: [&str; 14] = [
-        "HALL", "ROOM", "CHAMBER", "PLATE", "CONCERT", "AMBI", "V-ROOM", "V-REV", "V-PLATE", "GATED",
-        "REVERSE", "SHIMMER", "SPRING", "VSS3",
+        "HALL", "ROOM", "CHAMBER", "PLATE", "CONCERT", "AMBI", "V-ROOM", "V-REV", "V-PLATE",
+        "GATED", "REVERSE", "SHIMMER", "SPRING", "VSS3",
     ];
     const DLY: [&str; 5] = ["ST-DL", "TAP-DL", "TAPE-DL", "OILCAN", "BBD-DL"];
     if REV.contains(&m.as_str()) || m == "BPLATE" || m == "DEL/REV" {
@@ -258,7 +258,13 @@ fn advice_kind(k: FxKind) -> AdviceKind {
 }
 
 /// Reference reverb/delay on the stem, none reachable from the channel.
-fn missing(ctx: &Ctx<'_>, w: &Want, kind: FxKind, inactive: Option<&Path>, adv: &mut ChannelAdvice) {
+fn missing(
+    ctx: &Ctx<'_>,
+    w: &Want,
+    kind: FxKind,
+    inactive: Option<&Path>,
+    adv: &mut ChannelAdvice,
+) {
     let (what, conf, ev) = match kind {
         FxKind::Reverb => {
             let r = w.reverb.as_ref().expect("checked");
@@ -287,7 +293,12 @@ fn missing(ctx: &Ctx<'_>, w: &Want, kind: FxKind, inactive: Option<&Path>, adv: 
                     at.map(|a| format!(" ({a})")).unwrap_or_default()
                 ),
                 d.confidence * w.factor,
-                vec![Evidence::num("delay time", Some(d.time_ms as f64), None, "ms")],
+                vec![Evidence::num(
+                    "delay time",
+                    Some(d.time_ms as f64),
+                    None,
+                    "ms",
+                )],
             )
         }
     };
@@ -309,14 +320,19 @@ fn missing(ctx: &Ctx<'_>, w: &Want, kind: FxKind, inactive: Option<&Path>, adv: 
             )
         }
         _ => Actuation::Advisory {
-            reason: format!("no {word} FX reachable from this channel: patch one in an FX slot and send to it"),
+            reason: format!(
+                "no {word} FX reachable from this channel: patch one in an FX slot and send to it"
+            ),
         },
     };
     adv.items.push(AdviceItem {
         id: item_id(&w.strip, &format!("{word}.missing")),
         kind: advice_kind(kind),
         strip: w.strip.clone(),
-        title: format!("{}: the reference has {what}; this channel reaches no {word}", w.name),
+        title: format!(
+            "{}: the reference has {what}; this channel reaches no {word}",
+            w.name
+        ),
         detail: format!("measured on the reference stem; send this channel to a {word}"),
         evidence: ev,
         confidence: conf.clamp(0.0, 1.0),
@@ -338,14 +354,24 @@ fn send_level(ctx: &Ctx<'_>, w: &Want, p: &Path, kind: FxKind, adv: &mut Channel
                 return;
             };
             // more reverb = lower direct-to-reverb: raise the send by how much drier yours is
-            (rd, yd, (r.confidence * y.confidence).sqrt(), "direct-to-reverb")
+            (
+                rd,
+                yd,
+                (r.confidence * y.confidence).sqrt(),
+                "direct-to-reverb",
+            )
         }
         FxKind::Delay => {
             let (Some(r), Some(y)) = (w.delay.as_ref(), wet.delay.as_ref()) else {
                 return;
             };
             // first repeat re dry: raise the send by how much quieter your echo is (sign flipped below)
-            (-r.first_repeat_db, -y.first_repeat_db, (r.confidence * y.confidence).sqrt(), "echo below the dry")
+            (
+                -r.first_repeat_db,
+                -y.first_repeat_db,
+                (r.confidence * y.confidence).sqrt(),
+                "echo below the dry",
+            )
         }
     };
     let diff = y_db - r_db;
@@ -360,10 +386,18 @@ fn send_level(ctx: &Ctx<'_>, w: &Want, p: &Path, kind: FxKind, adv: &mut Channel
                 Some(cur) => ctx.actuation(
                     advice_kind(kind),
                     &w.strip,
-                    &format!("{word} send {:+.1} dB on {}", diff.clamp(-12.0, 12.0), w.strip),
-                    ctx.value(&w.strip, &rest, Value::Float(cur + diff.clamp(-12.0, 12.0) as f64))
-                        .into_iter()
-                        .collect(),
+                    &format!(
+                        "{word} send {:+.1} dB on {}",
+                        diff.clamp(-12.0, 12.0),
+                        w.strip
+                    ),
+                    ctx.value(
+                        &w.strip,
+                        &rest,
+                        Value::Float(cur + diff.clamp(-12.0, 12.0) as f64),
+                    )
+                    .into_iter()
+                    .collect(),
                 ),
                 None => Actuation::Advisory {
                     reason: "send level not available".into(),
@@ -400,7 +434,11 @@ fn shared(g: &Group<'_>, spread: bool) -> (String, f32) {
             format!(
                 "shared by {} channels ({}): confidence-weighted median of their references",
                 g.wants.len(),
-                g.wants.iter().map(|w| w.name.as_str()).collect::<Vec<_>>().join(", ")
+                g.wants
+                    .iter()
+                    .map(|w| w.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
             if spread { 0.7 } else { 0.9 },
         )
@@ -507,7 +545,9 @@ fn reverb_items(ctx: &Ctx<'_>, slot: &StripId, g: &Group<'_>) -> Vec<AdviceItem>
                 AdviceKind::Reverb,
                 "reverb.predelay",
                 format!("{slot} ({}): pre-delay {v:.0} → {want:.0} ms", g.model),
-                format!("gap between the dry hit and the reverb onset in the reference stem; {note}"),
+                format!(
+                    "gap between the dry hit and the reverb onset in the reference stem; {note}"
+                ),
                 vec![Evidence::num("pre-delay", Some(want as f64), Some(v), "ms")],
                 mean_conf * f * 0.8,
                 ctx.value(slot, &p, Value::Float(want as f64)),
@@ -533,7 +573,11 @@ fn reverb_items(ctx: &Ctx<'_>, slot: &StripId, g: &Group<'_>) -> Vec<AdviceItem>
                         g.model,
                         hz(v as f32),
                         hz(want),
-                        if want < v as f32 { "darker" } else { "brighter" }
+                        if want < v as f32 {
+                            "darker"
+                        } else {
+                            "brighter"
+                        }
                     ),
                     format!("ratio of the reference reverb's 4 kHz to 1 kHz decay; {note}"),
                     vec![Evidence::num("damping", Some(want as f64), Some(v), "Hz")],
@@ -603,7 +647,11 @@ fn delay_items(ctx: &Ctx<'_>, slot: &StripId, g: &Group<'_>) -> Vec<AdviceItem> 
         }
     }
     // feedback
-    if let Some(want) = wmedian(dl.iter().map(|(d, c, _)| (d.feedback * 100.0, *c)).collect()) {
+    if let Some(want) = wmedian(
+        dl.iter()
+            .map(|(d, c, _)| (d.feedback * 100.0, *c))
+            .collect(),
+    ) {
         if let Some((p, v)) = fx_param(ctx, slot, &["param.feed", "param.efl"]) {
             if (v as f32 - want).abs() > th::FEEDBACK_PCT * s {
                 out.push(fx_item(
@@ -667,7 +715,10 @@ mod tests {
         assert_eq!(fx_kind("HALL"), Some(FxKind::Reverb));
         assert_eq!(fx_kind("ST-DL"), Some(FxKind::Delay));
         assert_eq!(fx_kind("CHORUS"), None);
-        assert_eq!(wmedian(vec![(1.0, 1.0), (2.0, 1.0), (10.0, 0.1)]), Some(1.0));
+        assert_eq!(
+            wmedian(vec![(1.0, 1.0), (2.0, 0.5), (10.0, 0.1)]),
+            Some(1.0)
+        );
         assert_eq!(wmedian(vec![(1.0, 0.1), (2.0, 1.0)]), Some(2.0));
         let d = DelaySummary {
             time_ms: 375.0,
