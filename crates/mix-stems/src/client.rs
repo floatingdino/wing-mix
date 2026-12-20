@@ -1,8 +1,10 @@
 //! The sidecar process client: spawn, JSON lines over stdin/stdout, progress, timeout, cancel, process-group kill.
 //!
 //! Protocol (see `tools/stems/wingmix_stems/protocol.py`): one request line `{id, input_wav, out_dir, model,
-//! device}`; the sidecar answers `{id, progress}`* then `{id, stems, model, version, device, elapsed_s}` or
-//! `{id, error}`. Lines that are not JSON objects for our id (start-up banner, stray library output) are ignored.
+//! device[, cascade]}`; the sidecar answers `{id, progress}`* then `{id, stems, model, version, device, elapsed_s}`
+//! or `{id, error}`. A fine-cascade reply (protocol 2, M072) adds `tree`, `models`, `failed` and `passes`, and keys
+//! `stems` by tree path (`"drums/kick"`). Lines that are not JSON objects for our id (start-up banner, stray
+//! library output) are ignored.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -13,6 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 /// Timeout scaled to the track: `3 × duration + 60 s`.
@@ -115,17 +118,58 @@ pub struct Request {
     pub model: String,
     /// "auto" | "cpu" | "mps".
     pub device: String,
+    /// Fine cascade spec (an entry of `cascades.json`) sent inline; None for a coarse request.
+    pub cascade: Option<Value>,
+}
+
+/// The model one cascade pass ran (reply `models[pass id]`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PassModel {
+    pub model: String,
+    pub version: String,
+    /// "mix" or the coarse stem it split.
+    #[serde(default)]
+    pub input: String,
+}
+
+/// Per-pass report (reply `passes[]`): timing, device, and the error of a failed child pass.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PassReport {
+    pub id: String,
+    #[serde(default)]
+    pub input: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub elapsed_s: f64,
+    #[serde(default)]
+    pub device: Option<String>,
+    /// Least-squares level correction applied to the pass outputs.
+    #[serde(default)]
+    pub gain: Option<f64>,
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 /// The sidecar's success reply.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SepResult {
-    /// Stem name (e.g. "vocals") → WAV path.
+    /// Stem name or tree path (e.g. "vocals", "drums/kick") → WAV path.
     pub stems: BTreeMap<String, PathBuf>,
     pub model: String,
     pub version: String,
     pub device: String,
     pub elapsed_s: f64,
+    /// Cascade only: parent path ("" = root) → child paths.
+    pub tree: BTreeMap<String, Vec<String>>,
+    /// Cascade only: pass id → model that ran.
+    pub models: BTreeMap<String, PassModel>,
+    /// Cascade only: failed child pass id → message (its parent stem is kept).
+    pub failed: BTreeMap<String, String>,
+    /// Cascade only: per-pass timing/device.
+    pub passes: Vec<PassReport>,
 }
 
 /// SIGKILLs the whole process group (the sidecar may have spawned workers).
@@ -180,14 +224,17 @@ pub fn run_sidecar(
     let started = Instant::now();
     let deadline = started + timeout;
     let id = 1u64;
-    let line = json!({
+    let mut line = json!({
         "id": id,
         "input_wav": req.input_wav,
         "out_dir": req.out_dir,
         "model": req.model,
         "device": req.device,
-    })
-    .to_string();
+    });
+    if let Some(c) = &req.cascade {
+        line["cascade"] = c.clone();
+    }
+    let line = line.to_string();
 
     let outcome = (|| {
         let mut stdin = child
@@ -247,12 +294,26 @@ pub fn run_sidecar(
                         if stems.is_empty() {
                             return Err(StemsError::Protocol("result without stems".into()));
                         }
+                        fn field<T: serde::de::DeserializeOwned + Default>(
+                            m: &serde_json::Map<String, Value>,
+                            k: &str,
+                        ) -> Result<T, StemsError> {
+                            m.get(k).map_or(Ok(T::default()), |v| {
+                                serde_json::from_value(v.clone()).map_err(|e| {
+                                    StemsError::Protocol(format!("bad '{k}' in result: {e}"))
+                                })
+                            })
+                        }
                         return Ok(SepResult {
                             stems,
                             model: s("model"),
                             version: s("version"),
                             device: s("device"),
                             elapsed_s: m.get("elapsed_s").and_then(Value::as_f64).unwrap_or(0.0),
+                            tree: field(&m, "tree")?,
+                            models: field(&m, "models")?,
+                            failed: field(&m, "failed")?,
+                            passes: field(&m, "passes")?,
                         });
                     }
                 }
