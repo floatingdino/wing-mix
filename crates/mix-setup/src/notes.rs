@@ -1,6 +1,8 @@
 //! Note names for measured pitches (A4 = 440 Hz, equal temperament): `55 Hz → A1 +0 c`.
 
-const NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+const NAMES: [&str; 12] = [
+    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+];
 
 /// A pitch as the nearest equal-tempered note plus the deviation in cents.
 #[derive(Clone, Debug, PartialEq)]

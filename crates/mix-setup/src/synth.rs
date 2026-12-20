@@ -101,7 +101,7 @@ pub fn drum_hit(spec: &DrumSpec, fs: f32, vel: f32, seed: u64) -> Vec<f32> {
     let mut out = vec![0.0f32; n];
     let mut rng = Rng::new(seed);
     let k60 = |t60: f32| 6.9078 / t60.max(1e-3); // ln(1000)
-    // Body with glide: phase = 2π ∫ f0 (1 + g e^{-t/τ}) dt.
+                                                 // Body with glide: phase = 2π ∫ f0 (1 + g e^{-t/τ}) dt.
     let mut partials = vec![(1.0f32, 1.0f32, spec.t60_s)];
     partials.extend(spec.overtones.iter().cloned());
     for (ratio, amp, t60) in partials {
@@ -109,7 +109,10 @@ pub fn drum_hit(spec: &DrumSpec, fs: f32, vel: f32, seed: u64) -> Vec<f32> {
         let f = spec.f0 * ratio;
         for (i, o) in out.iter_mut().enumerate() {
             let t = i as f32 / fs;
-            let ph = 2.0 * PI * f * (t + spec.glide * spec.glide_tau_s * (1.0 - (-t / spec.glide_tau_s).exp()));
+            let ph = 2.0
+                * PI
+                * f
+                * (t + spec.glide * spec.glide_tau_s * (1.0 - (-t / spec.glide_tau_s).exp()));
             // 1 ms attack ramp avoids a step.
             let a = (t / 0.001).min(1.0);
             *o += vel * amp * a * (-k * t).exp() * ph.sin();
@@ -193,7 +196,14 @@ pub fn riff(notes_hz: &[f32], fs: f32, dur_s: f32, note_s: f32, exp: f32, seed: 
         if start >= n {
             break;
         }
-        let p = pluck(notes_hz[k % notes_hz.len()], fs, note_s * 1.5, exp, 2.0, seed + k as u64);
+        let p = pluck(
+            notes_hz[k % notes_hz.len()],
+            fs,
+            note_s * 1.5,
+            exp,
+            2.0,
+            seed + k as u64,
+        );
         for (i, v) in p.iter().enumerate() {
             if start + i < n {
                 out[start + i] += v;
@@ -231,7 +241,13 @@ pub struct ReverbSpec {
 
 /// Isolated 10 ms noise bursts every `interval_s` with an exponential noise reverb tail per [`ReverbSpec`]
 /// (24 dB/oct split), plus a -90 dBFS noise floor. Returns (left, right).
-pub fn reverb_hits(spec: &ReverbSpec, fs: f32, dur_s: f32, interval_s: f32, seed: u64) -> (Vec<f32>, Vec<f32>) {
+pub fn reverb_hits(
+    spec: &ReverbSpec,
+    fs: f32,
+    dur_s: f32,
+    interval_s: f32,
+    seed: u64,
+) -> (Vec<f32>, Vec<f32>) {
     let n = (dur_s * fs) as usize + LEAD_IN;
     let mut l = vec![0.0f32; n];
     let mut r = vec![0.0f32; n];
@@ -260,7 +276,11 @@ pub fn reverb_hits(spec: &ReverbSpec, fs: f32, dur_s: f32, interval_s: f32, seed
         // `split_hz`), decaying separately; equal decay = plain white noise.
         let mut tails = [vec![0.0f32; tail_len], vec![0.0f32; tail_len]];
         for (ch, tail) in tails.iter_mut().enumerate() {
-            let mut rng2 = Rng::new(if spec.decorrelated { seed * 7 + k as u64 * 2 + ch as u64 } else { seed * 7 + k as u64 * 2 });
+            let mut rng2 = Rng::new(if spec.decorrelated {
+                seed * 7 + k as u64 * 2 + ch as u64
+            } else {
+                seed * 7 + k as u64 * 2
+            });
             let mut lo: Vec<f32> = (0..tail_len).map(|_| rng2.bipolar()).collect();
             let mut hi: Vec<f32> = (0..tail_len).map(|_| rng2.bipolar()).collect();
             if spec.rt60_low_s != spec.rt60_high_s {
@@ -298,7 +318,14 @@ pub fn reverb_hits(spec: &ReverbSpec, fs: f32, dur_s: f32, interval_s: f32, seed
 
 /// Feedback delay: `y = x + mix · e`, `e[n] = x[n-D] + fb · lp(e[n-D])` where `lp` is an optional one-pole
 /// low-pass at `lp_hz` applied once per repeat.
-pub fn feedback_delay(x: &[f32], fs: f32, delay_s: f32, mix: f32, fb: f32, lp_hz: Option<f32>) -> Vec<f32> {
+pub fn feedback_delay(
+    x: &[f32],
+    fs: f32,
+    delay_s: f32,
+    mix: f32,
+    fb: f32,
+    lp_hz: Option<f32>,
+) -> Vec<f32> {
     let d = (delay_s * fs).round() as usize;
     let n = x.len();
     let mut e = vec![0.0f32; n];

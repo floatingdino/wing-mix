@@ -88,7 +88,14 @@ fn click_band(i: Instrument) -> (f32, f32) {
 
 /// Spectral peak finder over a power spectrum `p` (bin width `df`): lowest local max within `rel_db` of the
 /// strongest in `[lo, hi]` and `min_prom_db` above the range median. Returns (Hz, prominence dB).
-fn lowest_strong_peak(p: &[f32], df: f32, lo: f32, hi: f32, rel_db: f32, min_prom_db: f32) -> Option<(f32, f32)> {
+fn lowest_strong_peak(
+    p: &[f32],
+    df: f32,
+    lo: f32,
+    hi: f32,
+    rel_db: f32,
+    min_prom_db: f32,
+) -> Option<(f32, f32)> {
     let a = ((lo / df).floor() as usize).max(1);
     let b = ((hi / df).ceil() as usize).min(p.len() - 2);
     if b <= a + 2 {
@@ -101,7 +108,11 @@ fn lowest_strong_peak(p: &[f32], df: f32, lo: f32, hi: f32, rel_db: f32, min_pro
         return None;
     }
     for i in a..=b {
-        if db[i] >= db[i - 1] && db[i] > db[i + 1] && db[i] >= mx - rel_db && db[i] - med >= min_prom_db {
+        if db[i] >= db[i - 1]
+            && db[i] > db[i + 1]
+            && db[i] >= mx - rel_db
+            && db[i] - med >= min_prom_db
+        {
             let (fi, _) = parabolic(&db, i);
             return Some((fi * df, db[i] - med));
         }
@@ -158,8 +169,13 @@ pub fn ring_t60_ms(x: &[f32], fs: f32, f: f32) -> Option<f32> {
     }
     let w = crate::util::hann(n);
     let (c, s) = {
-        let ph: Vec<f32> = (0..n).map(|i| 2.0 * std::f32::consts::PI * f * i as f32 / fs).collect();
-        (ph.iter().map(|p| p.cos()).collect::<Vec<_>>(), ph.iter().map(|p| p.sin()).collect::<Vec<_>>())
+        let ph: Vec<f32> = (0..n)
+            .map(|i| 2.0 * std::f32::consts::PI * f * i as f32 / fs)
+            .collect();
+        (
+            ph.iter().map(|p| p.cos()).collect::<Vec<_>>(),
+            ph.iter().map(|p| p.sin()).collect::<Vec<_>>(),
+        )
     };
     let mut t = Vec::new();
     let mut m = Vec::new();
@@ -175,10 +191,11 @@ pub fn ring_t60_ms(x: &[f32], fs: f32, f: f32) -> Option<f32> {
         m.push(pow_db(re * re + im * im));
         start += hop;
     }
-    let (imax, mmax) = m
-        .iter()
-        .enumerate()
-        .fold((0, f32::MIN), |(bi, bv), (i, v)| if *v > bv { (i, *v) } else { (bi, bv) });
+    let (imax, mmax) =
+        m.iter().enumerate().fold(
+            (0, f32::MIN),
+            |(bi, bv), (i, v)| if *v > bv { (i, *v) } else { (bi, bv) },
+        );
     let mut xs = Vec::new();
     let mut ys = Vec::new();
     for i in imax..m.len() {
@@ -198,7 +215,13 @@ pub fn ring_t60_ms(x: &[f32], fs: f32, f: f32) -> Option<f32> {
 }
 
 /// Analyse the hits of a pitched drum. `None` when there are no hits.
-pub fn analyse(x: &[f32], fs: f32, inst: Instrument, hits: &[Hit], bleed_factor: f32) -> Option<DrumReport> {
+pub fn analyse(
+    x: &[f32],
+    fs: f32,
+    inst: Instrument,
+    hits: &[Hit],
+    bleed_factor: f32,
+) -> Option<DrumReport> {
     if hits.is_empty() {
         return None;
     }
@@ -242,7 +265,9 @@ pub fn analyse(x: &[f32], fs: f32, inst: Instrument, hits: &[Hit], bleed_factor:
         let ce = (h.onset + (0.015 * fs) as usize).min(h.end);
         let te = (h.onset + (0.4 * fs) as usize).min(h.end);
         fft.power(&x[h.onset..ce], None, &mut p);
-        let band: f32 = p[(clo / df) as usize..((chi / df) as usize).min(p.len())].iter().sum();
+        let band: f32 = p[(clo / df) as usize..((chi / df) as usize).min(p.len())]
+            .iter()
+            .sum();
         fft.power(&x[h.onset..te], None, &mut p);
         let total: f32 = p.iter().sum();
         ht.click_db = pow_db(band / total.max(1e-20));
@@ -259,10 +284,19 @@ pub fn analyse(x: &[f32], fs: f32, inst: Instrument, hits: &[Hit], bleed_factor:
     let res: Vec<f32> = out.iter().filter_map(|h| h.resonance_hz).collect();
     let resonance = if res.is_empty() { f0 } else { median(&res) };
     let rings: Vec<f32> = out.iter().filter_map(|h| h.ring_t60_ms).collect();
-    let clicks: Vec<f32> = out.iter().map(|h| h.click_db).filter(|v| v.is_finite()).collect();
+    let clicks: Vec<f32> = out
+        .iter()
+        .map(|h| h.click_db)
+        .filter(|v| v.is_finite())
+        .collect();
     let levels: Vec<f32> = out.iter().map(|h| h.peak_db).collect();
     let cents: Vec<f32> = f0s.iter().map(|f| 1200.0 * (f / f0).log2()).collect();
-    let prom = median(&out.iter().filter(|h| h.fundamental_hz.is_some()).map(|h| h.prominence_db).collect::<Vec<_>>());
+    let prom = median(
+        &out.iter()
+            .filter(|h| h.fundamental_hz.is_some())
+            .map(|h| h.prominence_db)
+            .collect::<Vec<_>>(),
+    );
     let confidence = ((n_pitched as f32 / 6.0).min(1.0)
         * ((prom - 6.0) / 12.0).clamp(0.3, 1.0)
         * (n_pitched as f32 / hits.len() as f32).max(0.3)
@@ -278,7 +312,11 @@ pub fn analyse(x: &[f32], fs: f32, inst: Instrument, hits: &[Hit], bleed_factor:
         glide_cents: 1200.0 * (attack / f0).log2(),
         resonance_hz: resonance,
         resonance_note: note_of(resonance),
-        ring_t60_ms: if rings.is_empty() { 0.0 } else { median(&rings) },
+        ring_t60_ms: if rings.is_empty() {
+            0.0
+        } else {
+            median(&rings)
+        },
         click_db: median(&clicks),
         level_sd_db: std_dev(&levels),
         pitch_sd_cents: std_dev(&cents),
@@ -291,7 +329,9 @@ pub fn analyse(x: &[f32], fs: f32, inst: Instrument, hits: &[Hit], bleed_factor:
 pub fn tom_intervals(fundamentals_hz: &[f32]) -> Vec<f32> {
     let mut f: Vec<f32> = fundamentals_hz.to_vec();
     f.sort_by(|a, b| b.total_cmp(a));
-    f.windows(2).map(|w| crate::notes::semitones(w[1], w[0])).collect()
+    f.windows(2)
+        .map(|w| crate::notes::semitones(w[1], w[0]))
+        .collect()
 }
 
 #[cfg(test)]
@@ -318,7 +358,17 @@ mod tests {
         ] {
             let r = run(spec, inst);
             let err = (r.fundamental_hz - f).abs() / f;
-            assert!(err < 0.03, "{inst:?} {f}: got {} ({:.2} %)", r.fundamental_hz, err * 100.0);
+            eprintln!(
+                "{inst:?} {f} Hz: measured {:.2} Hz ({:.2} %)",
+                r.fundamental_hz,
+                err * 100.0
+            );
+            assert!(
+                err < 0.03,
+                "{inst:?} {f}: got {} ({:.2} %)",
+                r.fundamental_hz,
+                err * 100.0
+            );
             assert!(r.n_pitched >= 8, "{}", r.n_pitched);
             assert!(r.confidence > 0.5, "{}", r.confidence);
         }
@@ -338,27 +388,57 @@ mod tests {
     #[test]
     fn snare_fundamental_ring_and_click() {
         let r = run(DrumSpec::snare(190.0), Instrument::Snare);
-        assert!((r.fundamental_hz - 190.0).abs() / 190.0 < 0.03, "{}", r.fundamental_hz);
-        assert!((r.resonance_hz - 190.0).abs() / 190.0 < 0.03, "{}", r.resonance_hz);
+        assert!(
+            (r.fundamental_hz - 190.0).abs() / 190.0 < 0.03,
+            "{}",
+            r.fundamental_hz
+        );
+        assert!(
+            (r.resonance_hz - 190.0).abs() / 190.0 < 0.03,
+            "{}",
+            r.resonance_hz
+        );
         // Body t60 350 ms.
-        assert!((r.ring_t60_ms - 350.0).abs() / 350.0 < 0.2, "ring {}", r.ring_t60_ms);
+        assert!(
+            (r.ring_t60_ms - 350.0).abs() / 350.0 < 0.2,
+            "ring {}",
+            r.ring_t60_ms
+        );
         let mut ringy = DrumSpec::snare(190.0);
         ringy.t60_s = 0.9;
         let r2 = run(ringy, Instrument::Snare);
-        assert!(r2.ring_t60_ms > 1.8 * r.ring_t60_ms, "{} vs {}", r2.ring_t60_ms, r.ring_t60_ms);
+        assert!(
+            r2.ring_t60_ms > 1.8 * r.ring_t60_ms,
+            "{} vs {}",
+            r2.ring_t60_ms,
+            r.ring_t60_ms
+        );
         let mut dull = DrumSpec::snare(190.0);
         dull.click_amp = 0.02;
         dull.wires.0 = 0.05;
         let r3 = run(dull, Instrument::Snare);
-        assert!(r3.click_db < r.click_db - 6.0, "{} vs {}", r3.click_db, r.click_db);
+        assert!(
+            r3.click_db < r.click_db - 6.0,
+            "{} vs {}",
+            r3.click_db,
+            r.click_db
+        );
         assert_eq!(r.note.name, "F#3");
-        assert!(r.level_sd_db < 2.5 && r.pitch_sd_cents < 10.0, "{} {}", r.level_sd_db, r.pitch_sd_cents);
+        assert!(
+            r.level_sd_db < 2.5 && r.pitch_sd_cents < 10.0,
+            "{} {}",
+            r.level_sd_db,
+            r.pitch_sd_cents
+        );
     }
 
     #[test]
     fn intervals_between_toms() {
         let iv = tom_intervals(&[98.0, 196.0, 146.83]);
         assert_eq!(iv.len(), 2);
-        assert!((iv[0] - 5.0).abs() < 0.05 && (iv[1] - 7.0).abs() < 0.05, "{iv:?}");
+        assert!(
+            (iv[0] - 5.0).abs() < 0.05 && (iv[1] - 7.0).abs() < 0.05,
+            "{iv:?}"
+        );
     }
 }

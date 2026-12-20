@@ -108,8 +108,15 @@ pub fn analyse(x: &[f32], fs: f32, bleed_factor: f32) -> DriveReport {
     let mut fft = Fft::new(nfft);
     let win = hann(FRAME);
     let df = fs / nfft as f32;
-    let starts: Vec<usize> = if x.len() < FRAME { vec![] } else { (0..=(x.len() - FRAME) / hop).map(|k| k * hop).collect() };
-    let lv: Vec<f32> = starts.iter().map(|&s| pow_db(mean_sq(&x[s..s + FRAME]))).collect();
+    let starts: Vec<usize> = if x.len() < FRAME {
+        vec![]
+    } else {
+        (0..=(x.len() - FRAME) / hop).map(|k| k * hop).collect()
+    };
+    let lv: Vec<f32> = starts
+        .iter()
+        .map(|&s| pow_db(mean_sq(&x[s..s + FRAME])))
+        .collect();
     let top = lv.iter().cloned().fold(f32::MIN, f32::max);
     let mut slopes = Vec::new();
     let mut oe = Vec::new();
@@ -129,7 +136,8 @@ pub fn analyse(x: &[f32], fs: f32, bleed_factor: f32) -> DriveReport {
         let b = ((8000.0 / df) as usize).min(p.len() - 1);
         let band = &p[a..b];
         let am = band.iter().map(|v| *v as f64).sum::<f64>() / band.len() as f64;
-        let gm = (band.iter().map(|v| (*v as f64 + 1e-20).ln()).sum::<f64>() / band.len() as f64).exp();
+        let gm =
+            (band.iter().map(|v| (*v as f64 + 1e-20).ln()).sum::<f64>() / band.len() as f64).exp();
         flat.push(10.0 * (gm / am.max(1e-30)).log10() as f32);
         let tot: f32 = p.iter().sum();
         let mut acc = 0.0;
@@ -148,7 +156,7 @@ pub fn analyse(x: &[f32], fs: f32, bleed_factor: f32) -> DriveReport {
                 let mut ks = Vec::new();
                 let mut hs = Vec::new();
                 let mut by_k = [f32::NAN; 21];
-                for kk in 1..=20usize {
+                for (kk, slot) in by_k.iter_mut().enumerate().skip(1) {
                     let fk = f0 * kk as f32;
                     if fk > 10000.0 || fk > 0.45 * fs {
                         break;
@@ -158,19 +166,35 @@ pub fn analyse(x: &[f32], fs: f32, bleed_factor: f32) -> DriveReport {
                     let h = db[i0..=i1].iter().cloned().fold(f32::MIN, f32::max);
                     ks.push((kk as f32).log2());
                     hs.push(h);
-                    by_k[kk] = h;
+                    *slot = h;
                 }
                 if ks.len() >= 5 {
                     // Only harmonics within 70 dB of the strongest count (below that is the noise floor).
                     let hmax = hs.iter().cloned().fold(f32::MIN, f32::max);
-                    let (kf, hf): (Vec<f32>, Vec<f32>) = ks.iter().zip(&hs).filter(|(_, h)| **h > hmax - 70.0).map(|(a, b)| (*a, *b)).unzip();
+                    let (kf, hf): (Vec<f32>, Vec<f32>) = ks
+                        .iter()
+                        .zip(&hs)
+                        .filter(|(_, h)| **h > hmax - 70.0)
+                        .map(|(a, b)| (*a, *b))
+                        .unzip();
                     if let Some((_, sl, _)) = linreg(&kf, &hf) {
                         slopes.push(sl);
                     }
-                    let odd: Vec<f32> = [3, 5, 7, 9].iter().map(|&i| by_k[i]).filter(|v| v.is_finite()).collect();
-                    let even: Vec<f32> = [2, 4, 6, 8].iter().map(|&i| by_k[i]).filter(|v| v.is_finite()).collect();
+                    let odd: Vec<f32> = [3, 5, 7, 9]
+                        .iter()
+                        .map(|&i| by_k[i])
+                        .filter(|v| v.is_finite())
+                        .collect();
+                    let even: Vec<f32> = [2, 4, 6, 8]
+                        .iter()
+                        .map(|&i| by_k[i])
+                        .filter(|v| v.is_finite())
+                        .collect();
                     if odd.len() >= 2 && even.len() >= 2 {
-                        oe.push(odd.iter().sum::<f32>() / odd.len() as f32 - even.iter().sum::<f32>() / even.len() as f32);
+                        oe.push(
+                            odd.iter().sum::<f32>() / odd.len() as f32
+                                - even.iter().sum::<f32>() / even.len() as f32,
+                        );
                     }
                 }
             }
@@ -213,8 +237,14 @@ pub fn analyse(x: &[f32], fs: f32, bleed_factor: f32) -> DriveReport {
         DriveClass::HighGain
     };
     // Confidence: pitched material and distance from the class boundaries.
-    let margin = [0.2f32, 0.4, 0.65].iter().map(|b| (score - b).abs()).fold(1.0f32, f32::min);
-    let confidence = ((slopes.len() as f32 / 20.0).clamp(0.3, 1.0) * (0.5 + 5.0 * margin).min(1.0) * bleed_factor).clamp(0.0, 1.0);
+    let margin = [0.2f32, 0.4, 0.65]
+        .iter()
+        .map(|b| (score - b).abs())
+        .fold(1.0f32, f32::min);
+    let confidence = ((slopes.len() as f32 / 20.0).clamp(0.3, 1.0)
+        * (0.5 + 5.0 * margin).min(1.0)
+        * bleed_factor)
+        .clamp(0.0, 1.0);
     DriveReport {
         class,
         score,
@@ -252,7 +282,11 @@ mod tests {
         for g in [0.0, 2.0, 6.0, 30.0] {
             let r = analyse(&tanh_drive(&clean, g), fs, 1.0);
             eprintln!("g={g}: {r:?}");
-            assert!(r.score > prev - 0.02, "score not monotonic at g={g}: {} <= {prev}", r.score);
+            assert!(
+                r.score > prev - 0.02,
+                "score not monotonic at g={g}: {} <= {prev}",
+                r.score
+            );
             prev = r.score;
             classes.push(r.class);
         }

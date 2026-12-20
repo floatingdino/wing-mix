@@ -89,16 +89,18 @@ pub fn compression(x: &[f32], fs: f32, hits: &[Hit]) -> CompressionEstimate {
             if env.len() < 160 {
                 continue;
             }
-            let (ip, p) = env[..env.len().min(40)]
-                .iter()
-                .enumerate()
-                .fold((0, f32::MIN), |(bi, bv), (i, v)| if *v > bv { (i, *v) } else { (bi, bv) });
+            let (ip, p) = env[..env.len().min(40)].iter().enumerate().fold(
+                (0, f32::MIN),
+                |(bi, bv), (i, v)| if *v > bv { (i, *v) } else { (bi, bv) },
+            );
             let a = ip + 30;
             let b = (ip + 150).min(env.len());
             if b <= a + 10 {
                 continue;
             }
-            let body = pow_db(env[a..b].iter().map(|v| 10f32.powf(v / 10.0)).sum::<f32>() / (b - a) as f32);
+            let body = pow_db(
+                env[a..b].iter().map(|v| 10f32.powf(v / 10.0)).sum::<f32>() / (b - a) as f32,
+            );
             lv.push(p);
             shape.push(body - p);
         }
@@ -120,7 +122,11 @@ pub fn compression(x: &[f32], fs: f32, hits: &[Hit]) -> CompressionEstimate {
         }
     }
     let spread = percentile(&lv, 0.9) - percentile(&lv, 0.1);
-    let slope = if spread > 1.0 { linreg(&lv, &shape).map(|v| v.1).unwrap_or(0.0) } else { 0.0 };
+    let slope = if spread > 1.0 {
+        linreg(&lv, &shape).map(|v| v.1).unwrap_or(0.0)
+    } else {
+        0.0
+    };
     let n = lv.len();
     CompressionEstimate {
         score: (-slope / 0.4).clamp(0.0, 1.0),
@@ -129,8 +135,10 @@ pub fn compression(x: &[f32], fs: f32, hits: &[Hit]) -> CompressionEstimate {
         level_spread_db: spread,
         n,
         // A small level spread cannot reveal level dependence.
-        confidence: ((n as f32 / 12.0).min(1.0) * (spread / 12.0).clamp(0.2, 1.0) * if from_hits { 1.0 } else { 0.6 })
-            .clamp(0.0, 1.0),
+        confidence: ((n as f32 / 12.0).min(1.0)
+            * (spread / 12.0).clamp(0.2, 1.0)
+            * if from_hits { 1.0 } else { 0.6 })
+        .clamp(0.0, 1.0),
     }
 }
 
@@ -166,22 +174,35 @@ pub fn gate_evidence(x: &[f32], fs: f32, hits: &[Hit]) -> Option<GateEvidence> {
         }
         n_eval += 1;
         let t: Vec<f32> = (0..env.len()).map(|i| i as f32 / 1000.0).collect();
-        let late = linreg(&t[tf - 15..tf], &env[tf - 15..tf]).map(|v| v.1).unwrap_or(0.0);
-        let early = linreg(&t[tf - 100..tf - 30], &env[tf - 100..tf - 30]).map(|v| v.1).unwrap_or(0.0);
+        let late = linreg(&t[tf - 15..tf], &env[tf - 15..tf])
+            .map(|v| v.1)
+            .unwrap_or(0.0);
+        let early = linreg(&t[tf - 100..tf - 30], &env[tf - 100..tf - 30])
+            .map(|v| v.1)
+            .unwrap_or(0.0);
         if late < -400.0 && late < 3.0 * early.min(-1.0) {
             cuts.push((tf + (h.peak - h.onset) / hop) as f32);
         }
     }
-    let frac = if n_eval > 0 { cuts.len() as f32 / n_eval as f32 } else { 0.0 };
+    let frac = if n_eval > 0 {
+        cuts.len() as f32 / n_eval as f32
+    } else {
+        0.0
+    };
     let floor_rel = floor - peak;
     let likely = frac >= 0.5 || (floor < -110.0 && floor_rel < -70.0);
     Some(GateEvidence {
         floor_dbfs: floor,
         floor_rel_peak_db: floor_rel,
         truncated_fraction: frac,
-        truncation_ms: if cuts.is_empty() { None } else { Some(median(&cuts)) },
+        truncation_ms: if cuts.is_empty() {
+            None
+        } else {
+            Some(median(&cuts))
+        },
         likely_gated: likely,
-        confidence: ((n_eval as f32 / 6.0).min(1.0) * (2.0 * (frac - 0.5).abs()).max(0.3)).clamp(0.0, 1.0),
+        confidence: ((n_eval as f32 / 6.0).min(1.0) * (2.0 * (frac - 0.5).abs()).max(0.3))
+            .clamp(0.0, 1.0),
     })
 }
 
@@ -192,7 +213,10 @@ pub fn transient_to_body_db(x: &[f32], fs: f32, hits: &[Hit]) -> Option<f32> {
     let v: Vec<f32> = hits
         .iter()
         .filter(|h| h.len() >= b)
-        .map(|h| pow_db(mean_sq(&x[h.onset..h.onset + a])) - pow_db(mean_sq(&x[h.onset + a..h.onset + b])))
+        .map(|h| {
+            pow_db(mean_sq(&x[h.onset..h.onset + a]))
+                - pow_db(mean_sq(&x[h.onset + a..h.onset + b]))
+        })
         .collect();
     if v.is_empty() {
         None
@@ -282,9 +306,10 @@ mod tests {
         let mut y = x.clone();
         for h in &hits {
             let over = (h.peak_db + 20.0).max(0.0);
-            for i in h.onset + (0.02 * fs) as usize..h.end {
-                y[i] *= 10f32.powf(-0.5 * over / 20.0);
-            }
+            let g = 10f32.powf(-0.5 * over / 20.0);
+            y[h.onset + (0.02 * fs) as usize..h.end]
+                .iter_mut()
+                .for_each(|v| *v *= g);
         }
         let c2 = compression(&y, fs, &hits);
         assert!(c2.score > c.score + 0.3 && c2.gr_proxy_db > 3.0, "{c2:?}");
@@ -303,6 +328,11 @@ mod tests {
         let mut r = Rng::new(2);
         let n: Vec<f32> = (0..(fs as usize * 8)).map(|_| 0.1 * r.bipolar()).collect();
         let dn = analyse(&n, fs, &[], 1.0);
-        assert!(dn.lra_db < 0.5 && dn.momentary_range_db < 1.0, "{} {}", dn.lra_db, dn.momentary_range_db);
+        assert!(
+            dn.lra_db < 0.5 && dn.momentary_range_db < 1.0,
+            "{} {}",
+            dn.lra_db,
+            dn.momentary_range_db
+        );
     }
 }

@@ -35,7 +35,12 @@ pub fn estimate(x: &[f32], fs: f32) -> Option<Tempo> {
             if l >= os.len() {
                 return 0.0;
             }
-            os[..os.len() - l].iter().zip(&os[l..]).map(|(a, b)| a * b).sum::<f32>() / r0
+            os[..os.len() - l]
+                .iter()
+                .zip(&os[l..])
+                .map(|(a, b)| a * b)
+                .sum::<f32>()
+                / r0
         })
         .collect();
     let weighted: Vec<f32> = (0..ac.len())

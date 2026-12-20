@@ -98,19 +98,30 @@ impl Instrument {
 
     /// Pitched drum (kick, snare, toms): drum tuning analysis applies.
     pub fn is_drum(self) -> bool {
-        matches!(self, Instrument::Kick | Instrument::Snare | Instrument::Tom | Instrument::FloorTom)
+        matches!(
+            self,
+            Instrument::Kick | Instrument::Snare | Instrument::Tom | Instrument::FloorTom
+        )
     }
 
     /// Percussive source (onset-segmented dynamics, gate evidence).
     pub fn is_percussive(self) -> bool {
-        self.is_drum() || matches!(self, Instrument::HiHat | Instrument::Cymbals | Instrument::Overheads)
+        self.is_drum()
+            || matches!(
+                self,
+                Instrument::HiHat | Instrument::Cymbals | Instrument::Overheads
+            )
     }
 
     /// Sources where drive/distortion is a setup decision.
     pub fn has_drive(self) -> bool {
         matches!(
             self,
-            Instrument::ElectricGuitar | Instrument::Bass | Instrument::LeadVocal | Instrument::BackingVocal | Instrument::Keys
+            Instrument::ElectricGuitar
+                | Instrument::Bass
+                | Instrument::LeadVocal
+                | Instrument::BackingVocal
+                | Instrument::Keys
         )
     }
 
@@ -134,7 +145,7 @@ impl Instrument {
 }
 
 /// Caller options shared by the measurements.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct SetupOptions {
     /// Song tempo if known (else detected for delay note values).
     pub tempo_bpm: Option<f32>,
@@ -145,17 +156,6 @@ pub struct SetupOptions {
     pub gain_target: gain::GainTarget,
     /// Tone target curve (1/6-oct, [`tone::ltas_centres`] layout); `None` → the instrument's default prior.
     pub tone_target: Option<Vec<f32>>,
-}
-
-impl Default for SetupOptions {
-    fn default() -> Self {
-        SetupOptions {
-            tempo_bpm: None,
-            bleed_db: None,
-            gain_target: gain::GainTarget::default(),
-            tone_target: None,
-        }
-    }
 }
 
 impl SetupOptions {
@@ -192,10 +192,19 @@ pub struct SetupReport {
 }
 
 /// Run every measurement relevant to `instrument` on `channels` (1 = mono, 2 = stereo; all the same length).
-pub fn analyse(channels: &[&[f32]], sample_rate: f32, instrument: Instrument, opts: &SetupOptions) -> SetupReport {
+pub fn analyse(
+    channels: &[&[f32]],
+    sample_rate: f32,
+    instrument: Instrument,
+    opts: &SetupOptions,
+) -> SetupReport {
     let x = util::mono(channels);
     let bf = opts.bleed_factor();
-    let hits = onsets::detect(&x, sample_rate, &onsets::OnsetParams::for_instrument(instrument));
+    let hits = onsets::detect(
+        &x,
+        sample_rate,
+        &onsets::OnsetParams::for_instrument(instrument),
+    );
     let gain = gain::analyse(channels, sample_rate, &opts.gain_target, bf);
     let dynamics = dynamics::analyse(&x, sample_rate, &hits, bf);
     let target = opts
@@ -208,11 +217,6 @@ pub fn analyse(channels: &[&[f32]], sample_rate: f32, instrument: Instrument, op
     } else {
         None
     };
-    let drive = if instrument.has_drive() {
-        Some(drive::analyse(&x, sample_rate, bf))
-    } else {
-        None
-    };
     let reverb = space::reverb(channels, sample_rate, &hits, bf);
     let tempo = match opts.tempo_bpm {
         Some(b) => Some(tempo::Tempo {
@@ -222,6 +226,19 @@ pub fn analyse(channels: &[&[f32]], sample_rate: f32, instrument: Instrument, op
         None => tempo::estimate(&x, sample_rate),
     };
     let delay = space::delay(&x, sample_rate, tempo.map(|t| t.bpm), bf);
+    // Drive on the de-delayed source: echoes overlapping the next notes read as harmonic density and sustain.
+    let drive = if instrument.has_drive() {
+        let dry = delay
+            .as_ref()
+            .map(|d| space::remove_delay(&x, sample_rate, d));
+        Some(drive::analyse(
+            dry.as_deref().unwrap_or(&x),
+            sample_rate,
+            bf,
+        ))
+    } else {
+        None
+    };
     SetupReport {
         instrument,
         sample_rate,
@@ -247,7 +264,10 @@ mod tests {
         assert_eq!(Instrument::from_role("toms"), Instrument::Tom);
         assert_eq!(Instrument::from_role("floor_tom"), Instrument::FloorTom);
         assert_eq!(Instrument::from_role("lead_vocal"), Instrument::LeadVocal);
-        assert_eq!(Instrument::from_role("backing_vocals"), Instrument::BackingVocal);
+        assert_eq!(
+            Instrument::from_role("backing_vocals"),
+            Instrument::BackingVocal
+        );
         assert_eq!(Instrument::from_role("bass"), Instrument::Bass);
         assert_eq!(Instrument::from_role("guitar"), Instrument::ElectricGuitar);
         assert_eq!(Instrument::from_role("piano"), Instrument::Piano);
@@ -263,8 +283,33 @@ mod tests {
         let x = synth::drum_track(&synth::DrumSpec::kick(55.0), fs, 6.0, 0.5, 1);
         let r = analyse(&[&x], fs, Instrument::Kick, &SetupOptions::default());
         let d = r.drum.expect("drum report");
-        assert!((d.fundamental_hz - 55.0).abs() / 55.0 < 0.03, "{}", d.fundamental_hz);
+        assert!(
+            (d.fundamental_hz - 55.0).abs() / 55.0 < 0.03,
+            "{}",
+            d.fundamental_hz
+        );
         assert!(r.gain.peak_dbfs < 0.5);
         assert!(r.drive.is_none());
+        assert!(r.delay.is_none(), "{:?}", r.delay);
+        let t = r.tempo.expect("tempo");
+        assert!((t.bpm - 120.0).abs() < 2.0, "{t:?}");
+    }
+
+    #[test]
+    fn analyse_guitar_with_delay() {
+        let fs = 48000.0;
+        let dry = synth::riff(&[110.0, 146.8, 196.0, 164.8], fs, 10.0, 1.0, 1.5, 4);
+        let y = synth::feedback_delay(&dry, fs, 0.375, 0.5, 0.4, Some(4000.0));
+        let opts = SetupOptions {
+            tempo_bpm: Some(120.0),
+            ..SetupOptions::default()
+        };
+        let r = analyse(&[&y], fs, Instrument::from_role("gtr"), &opts);
+        let d = r.delay.expect("delay");
+        assert!((d.time_ms - 375.0).abs() < 2.0, "{d:?}");
+        assert_eq!(d.note.unwrap().0, "1/8D");
+        let dr = r.drive.unwrap();
+        assert_eq!(dr.class, drive::DriveClass::Clean, "{dr:?}");
+        assert!(r.gain.recommended_trim_db.is_finite());
     }
 }

@@ -75,16 +75,27 @@ fn event_rt60(y: &[f32], fs: f32) -> Option<Edc> {
     if env.len() < 200 {
         return None;
     }
-    let pk = env[..env.len().min(50)].iter().cloned().fold(f32::MIN, f32::max);
+    let pk = env[..env.len().min(50)]
+        .iter()
+        .cloned()
+        .fold(f32::MIN, f32::max);
     let tail_n = 100.min(env.len() / 4);
-    let floor_p = y[y.len() - tail_n * hop..].iter().map(|v| v * v).sum::<f32>() / (tail_n * hop) as f32;
+    let floor_p = y[y.len() - tail_n * hop..]
+        .iter()
+        .map(|v| v * v)
+        .sum::<f32>()
+        / (tail_n * hop) as f32;
     let floor_db = pow_db(floor_p);
     if pk - floor_db < 25.0 {
         return None;
     }
     let ls = env.iter().position(|v| *v < pk - 10.0)?;
     // Tail end: the last point above floor + 5 dB (searching backwards skips a pre-delay gap).
-    let te = env.iter().rposition(|v| *v >= floor_db + 5.0).map(|i| i + 1).unwrap_or(0);
+    let te = env
+        .iter()
+        .rposition(|v| *v >= floor_db + 5.0)
+        .map(|i| i + 1)
+        .unwrap_or(0);
     if te <= ls + 20 {
         return None;
     }
@@ -101,7 +112,10 @@ fn event_rt60(y: &[f32], fs: f32) -> Option<Edc> {
         edc[k] = acc;
     }
     let e0 = edc[0].max(1e-30);
-    let db: Vec<f32> = edc.iter().map(|v| (10.0 * (v / e0).max(1e-30).log10()) as f32).collect();
+    let db: Vec<f32> = edc
+        .iter()
+        .map(|v| (10.0 * (v / e0).max(1e-30).log10()) as f32)
+        .collect();
     let fit = |lo: f32, hi: f32| {
         let (xs, ys): (Vec<f32>, Vec<f32>) = db
             .iter()
@@ -116,22 +130,38 @@ fn event_rt60(y: &[f32], fs: f32) -> Option<Edc> {
     };
     // The truncated EDC plunges at its end: use T20 only when the range reaches -35 dB before the last 10 %.
     let reach = db[(db.len() * 9) / 10];
-    let (_, slope, _) = if reach < -35.0 { fit(5.0, 25.0) } else { fit(5.0, 15.0) }?;
-    Some(Edc { rt60: -60.0 / slope })
+    let (_, slope, _) = if reach < -35.0 {
+        fit(5.0, 25.0)
+    } else {
+        fit(5.0, 15.0)
+    }?;
+    Some(Edc {
+        rt60: -60.0 / slope,
+    })
 }
 
 fn isolated(hits: &[Hit], fs: f32) -> Vec<Hit> {
-    hits.iter().copied().filter(|h| h.end - h.peak >= (0.5 * fs) as usize).collect()
+    hits.iter()
+        .copied()
+        .filter(|h| h.end - h.peak >= (0.5 * fs) as usize)
+        .collect()
 }
 
 /// Reverb analysis over `channels` (`None` without isolated events or measurable decay).
-pub fn reverb(channels: &[&[f32]], fs: f32, hits: &[Hit], bleed_factor: f32) -> Option<ReverbReport> {
+pub fn reverb(
+    channels: &[&[f32]],
+    fs: f32,
+    hits: &[Hit],
+    bleed_factor: f32,
+) -> Option<ReverbReport> {
     let x = crate::util::mono(channels);
     // Level signal: channel-power mean (a decorrelated tail loses 3 dB in a mono fold-down, the direct sound
     // does not, so direct-to-reverb must not be measured on the mono sum). Decay rates are unaffected.
     let pw: Vec<f32> = if channels.len() >= 2 {
         (0..x.len())
-            .map(|i| (channels.iter().map(|c| c[i] * c[i]).sum::<f32>() / channels.len() as f32).sqrt())
+            .map(|i| {
+                (channels.iter().map(|c| c[i] * c[i]).sum::<f32>() / channels.len() as f32).sqrt()
+            })
             .collect()
     } else {
         x.clone()
@@ -161,7 +191,11 @@ pub fn reverb(channels: &[&[f32]], fs: f32, hits: &[Hit], bleed_factor: f32) -> 
         let Some(ls) = env.iter().position(|v| *v < pk - 10.0) else {
             continue;
         };
-        let te = env.iter().rposition(|v| *v >= floor + 10.0).map(|i| i + 1).unwrap_or(0);
+        let te = env
+            .iter()
+            .rposition(|v| *v >= floor + 10.0)
+            .map(|i| i + 1)
+            .unwrap_or(0);
         let a = ls + 30;
         if te <= a + 30 {
             continue;
@@ -183,8 +217,11 @@ pub fn reverb(channels: &[&[f32]], fs: f32, hits: &[Hit], bleed_factor: f32) -> 
         // Direct-to-reverb: energy before the reverb start vs the modelled reverb energy (to -60 dB).
         let r0 = start.unwrap_or(pki);
         let p = |i: usize| 10f64.powf(env[i] as f64 / 10.0);
-        let e_tot: f64 = (0..te).map(&p).sum::<f64>() - (te as f64) * 10f64.powf(floor as f64 / 10.0);
-        let e_rev: f64 = (r0..(r0 + (60.0 / -sl * 1000.0) as usize)).map(|i| 10f64.powf(line(i) as f64 / 10.0)).sum();
+        let e_tot: f64 =
+            (0..te).map(&p).sum::<f64>() - (te as f64) * 10f64.powf(floor as f64 / 10.0);
+        let e_rev: f64 = (r0..(r0 + (60.0 / -sl * 1000.0) as usize))
+            .map(|i| 10f64.powf(line(i) as f64 / 10.0))
+            .sum();
         let e_dir = (e_tot - e_rev).max(e_tot * 1e-3);
         if e_rev > 0.0 {
             drs.push(10.0 * (e_dir / e_rev).log10() as f32);
@@ -194,7 +231,8 @@ pub fn reverb(channels: &[&[f32]], fs: f32, hits: &[Hit], bleed_factor: f32) -> 
             let e = (h.onset + te * hop).min(h.end);
             if e > s + (0.05 * fs) as usize {
                 let (l, r) = (&channels[0][s..e], &channels[1][s..e]);
-                let (mut lr, mut ll, mut rr, mut ss, mut mm) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
+                let (mut lr, mut ll, mut rr, mut ss, mut mm) =
+                    (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
                 for i in 0..l.len() {
                     let (a, b) = (l[i] as f64, r[i] as f64);
                     lr += a * b;
@@ -218,7 +256,10 @@ pub fn reverb(channels: &[&[f32]], fs: f32, hits: &[Hit], bleed_factor: f32) -> 
                 return (fc, None);
             }
             let y = bandpass(&x, fs, fc, std::f32::consts::SQRT_2);
-            let v: Vec<f32> = ev.iter().filter_map(|h| event_rt60(&y[h.peak..h.end], fs).map(|e| e.rt60)).collect();
+            let v: Vec<f32> = ev
+                .iter()
+                .filter_map(|h| event_rt60(&y[h.peak..h.end], fs).map(|e| e.rt60))
+                .collect();
             (fc, (!v.is_empty()).then(|| median(&v)))
         })
         .collect();
@@ -232,7 +273,8 @@ pub fn reverb(channels: &[&[f32]], fs: f32, hits: &[Hit], bleed_factor: f32) -> 
         tail_correlation: (!corr.is_empty()).then(|| median(&corr)),
         tail_side_mid_db: (!sm.is_empty()).then(|| median(&sm)),
         n_events: n,
-        confidence: ((n as f32 / 4.0).min(1.0) * (1.0 - spread).clamp(0.2, 1.0) * bleed_factor).clamp(0.0, 1.0),
+        confidence: ((n as f32 / 4.0).min(1.0) * (1.0 - spread).clamp(0.2, 1.0) * bleed_factor)
+            .clamp(0.0, 1.0),
     })
 }
 
@@ -240,14 +282,22 @@ fn xcorr_at(x: &[f32], lag: usize) -> f64 {
     if lag >= x.len() {
         return 0.0;
     }
-    x[..x.len() - lag].iter().zip(&x[lag..]).map(|(a, b)| (*a as f64) * (*b as f64)).sum()
+    x[..x.len() - lag]
+        .iter()
+        .zip(&x[lag..])
+        .map(|(a, b)| (*a as f64) * (*b as f64))
+        .sum()
 }
 
 /// Max |normalised waveform correlation| within ±`w` samples of `lag` (parabolic-refined lag, value).
 fn wave_peak(x: &[f32], r0: f64, lag: usize, w: usize) -> (f32, f32) {
     let lo = lag.saturating_sub(w).max(1);
-    let v: Vec<f32> = (lo..=lag + w).map(|l| (xcorr_at(x, l) / r0) as f32).collect();
-    let i = (0..v.len()).max_by(|&a, &b| v[a].abs().total_cmp(&v[b].abs())).unwrap_or(0);
+    let v: Vec<f32> = (lo..=lag + w)
+        .map(|l| (xcorr_at(x, l) / r0) as f32)
+        .collect();
+    let i = (0..v.len())
+        .max_by(|&a, &b| v[a].abs().total_cmp(&v[b].abs()))
+        .unwrap_or(0);
     let av: Vec<f32> = v.iter().map(|a| a.abs()).collect();
     let (fi, pv) = parabolic(&av, i);
     (lo as f32 + fi, pv)
@@ -261,7 +311,10 @@ pub fn delay(x: &[f32], fs: f32, tempo_bpm: Option<f32>, bleed_factor: f32) -> O
     }
     // 1 ms envelope.
     let dec = (0.001 * fs) as usize;
-    let env: Vec<f32> = hp.chunks(dec).map(|c| (c.iter().map(|v| v * v).sum::<f32>() / c.len() as f32).sqrt()).collect();
+    let env: Vec<f32> = hp
+        .chunks(dec)
+        .map(|c| (c.iter().map(|v| v * v).sum::<f32>() / c.len() as f32).sqrt())
+        .collect();
     let mean = env.iter().sum::<f32>() / env.len().max(1) as f32;
     let e: Vec<f32> = env.iter().map(|v| v - mean).collect();
     let (lo, hi) = (30usize, 2000usize.min(e.len() / 2));
@@ -270,7 +323,18 @@ pub fn delay(x: &[f32], fs: f32, tempo_bpm: Option<f32>, bleed_factor: f32) -> O
     }
     let r0e: f32 = e.iter().map(|v| v * v).sum::<f32>().max(1e-20);
     let ac: Vec<f32> = (0..=hi + 16)
-        .map(|l| if l < e.len() { e[..e.len() - l].iter().zip(&e[l..]).map(|(a, b)| a * b).sum::<f32>() / r0e } else { 0.0 })
+        .map(|l| {
+            if l < e.len() {
+                e[..e.len() - l]
+                    .iter()
+                    .zip(&e[l..])
+                    .map(|(a, b)| a * b)
+                    .sum::<f32>()
+                    / r0e
+            } else {
+                0.0
+            }
+        })
         .collect();
     // Sharpness: peak over the mean of its 5..15 ms surroundings.
     let mut cands: Vec<(f32, usize)> = (lo..=hi)
@@ -282,7 +346,11 @@ pub fn delay(x: &[f32], fs: f32, tempo_bpm: Option<f32>, bleed_factor: f32) -> O
         .collect();
     cands.sort_by(|a, b| b.0.total_cmp(&a.0));
     cands.truncate(6);
-    let r0: f64 = hp.iter().map(|v| (*v as f64) * (*v as f64)).sum::<f64>().max(1e-30);
+    let r0: f64 = hp
+        .iter()
+        .map(|v| (*v as f64) * (*v as f64))
+        .sum::<f64>()
+        .max(1e-30);
     let w = (0.002 * fs) as usize;
     let mut best: Option<(f32, f32)> = None;
     for &(_, l) in &cands {
@@ -299,7 +367,11 @@ pub fn delay(x: &[f32], fs: f32, tempo_bpm: Option<f32>, bleed_factor: f32) -> O
     let (_, rho2) = wave_peak(&hp, r0, (2.0 * lag).round() as usize, w / 2);
     let (_, rho3) = wave_peak(&hp, r0, (3.0 * lag).round() as usize, w / 2);
     let g2 = (rho2 / rho1).clamp(0.0, 1.0);
-    let g3 = if rho2 > 0.02 { (rho3 / rho2).clamp(0.0, 1.0) } else { g2 };
+    let g3 = if rho2 > 0.02 {
+        (rho3 / rho2).clamp(0.0, 1.0)
+    } else {
+        g2
+    };
     let fb = if rho2 > 0.02 { 0.7 * g2 + 0.3 * g3 } else { g2 };
     // Solve rho1 = (m + m² g/(1-g²)) / (1 + m²/(1-g²)) for m by bisection.
     let gg = fb.min(0.95);
@@ -346,7 +418,9 @@ pub fn delay(x: &[f32], fs: f32, tempo_bpm: Option<f32>, bleed_factor: f32) -> O
     let df = fs / n as f32;
     let band = |lo: f32, hi: f32| {
         let (a, b) = ((lo / df) as usize, ((hi / df) as usize).min(sxx.len() - 1));
-        let num: f64 = (a..=b).map(|k| (sxy[k].0 * sxy[k].0 + sxy[k].1 * sxy[k].1).sqrt()).sum();
+        let num: f64 = (a..=b)
+            .map(|k| (sxy[k].0 * sxy[k].0 + sxy[k].1 * sxy[k].1).sqrt())
+            .sum();
         let den: f64 = (a..=b).map(|k| sxx[k]).sum();
         (20.0 * (num / den.max(1e-30)).max(1e-12).log10()) as f32
     };
@@ -357,7 +431,11 @@ pub fn delay(x: &[f32], fs: f32, tempo_bpm: Option<f32>, bleed_factor: f32) -> O
         let (nm, _, err) = tempo::note_value(t, b);
         (nm, err)
     });
-    let consistency = if rho2 > 0.02 { (1.0 - (g2 - g3).abs() * 2.0).clamp(0.3, 1.0) } else { 0.6 };
+    let consistency = if rho2 > 0.02 {
+        (1.0 - (g2 - g3).abs() * 2.0).clamp(0.3, 1.0)
+    } else {
+        0.6
+    };
     Some(DelayReport {
         time_ms: t * 1000.0,
         note,
@@ -368,6 +446,23 @@ pub fn delay(x: &[f32], fs: f32, tempo_bpm: Option<f32>, bleed_factor: f32) -> O
         correlation: rho1,
         confidence: ((rho1 / 0.3).min(1.0) * consistency * bleed_factor).clamp(0.0, 1.0),
     })
+}
+
+/// Remove a measured feedback delay from `y` (inverse of `y = x + m Σ g^(k-1) x(t - kT)`):
+/// `x[n] = y[n] - g y[n-D] - (m - g) x[n-D]`. Used to measure the dry source's drive without the echoes
+/// overlapping the next notes. Unfiltered repeats are removed exactly; filtered ones mostly.
+pub fn remove_delay(y: &[f32], fs: f32, d: &DelayReport) -> Vec<f32> {
+    let n = (d.time_ms * 1e-3 * fs).round() as usize;
+    let g = d.feedback.clamp(0.0, 0.95);
+    let m = 10f32.powf(d.first_repeat_db / 20.0).clamp(0.0, 2.0);
+    if n == 0 || (m - g).abs() >= 0.95 {
+        return y.to_vec();
+    }
+    let mut x = y.to_vec();
+    for i in n..y.len() {
+        x[i] = y[i] - g * y[i - n] - (m - g) * x[i - n];
+    }
+    x
 }
 
 #[cfg(test)]
@@ -395,6 +490,10 @@ mod tests {
             let x = crate::util::mono(&[&l, &r]);
             let hits = detect(&x, fs, &OnsetParams::default());
             let rep = reverb(&[&l, &r], fs, &hits, 1.0).expect("reverb");
+            eprintln!(
+                "rt60 {rt}: {:.3} s, predelay {:?} ms, D/R {:?} dB",
+                rep.rt60_s, rep.predelay_ms, rep.direct_to_reverb_db
+            );
             assert!((rep.rt60_s - rt).abs() / rt < 0.15, "rt {rt}: {rep:?}");
             let pd = rep.predelay_ms.expect("predelay");
             assert!((pd - 30.0).abs() < 4.0, "pd {pd}");
@@ -431,20 +530,51 @@ mod tests {
     fn delay_time_and_feedback() {
         let fs = 48000.0;
         let dry = burst_track(fs, 12.0, 1.1, 21);
-        for (t, mix, fb) in [(0.375f32, 0.6f32, 0.5f32), (0.25, 0.5, 0.3), (0.6, 0.7, 0.7)] {
+        for (t, mix, fb) in [
+            (0.375f32, 0.6f32, 0.5f32),
+            (0.25, 0.5, 0.3),
+            (0.6, 0.7, 0.7),
+        ] {
             let y = feedback_delay(&dry, fs, t, mix, fb, None);
             let d = delay(&y, fs, Some(120.0), 1.0).expect("delay");
+            eprintln!(
+                "delay {t} s fb {fb} mix {mix}: {:.2} ms, fb {:.3}, first {:.2} dB",
+                d.time_ms, d.feedback, d.first_repeat_db
+            );
             assert!((d.time_ms - t * 1000.0).abs() < 2.0, "{t}: {d:?}");
             assert!((d.feedback - fb).abs() < 0.1, "{fb}: {d:?}");
-            assert!((d.first_repeat_db - 20.0 * mix.log10()).abs() < 2.5, "{mix}: {d:?}");
+            assert!(
+                (d.first_repeat_db - 20.0 * mix.log10()).abs() < 2.5,
+                "{mix}: {d:?}"
+            );
             assert!(d.repeat_hf_db.abs() < 1.5, "{d:?}");
         }
-        let d = delay(&feedback_delay(&dry, fs, 0.375, 0.6, 0.5, None), fs, Some(120.0), 1.0).unwrap();
+        let d = delay(
+            &feedback_delay(&dry, fs, 0.375, 0.6, 0.5, None),
+            fs,
+            Some(120.0),
+            1.0,
+        )
+        .unwrap();
         assert_eq!(d.note.unwrap().0, "1/8D");
         // Dark repeats.
         let y = feedback_delay(&dry, fs, 0.375, 0.6, 0.5, Some(2500.0));
         let d = delay(&y, fs, None, 1.0).unwrap();
-        assert!((d.time_ms - 375.0).abs() < 2.0 && d.repeat_hf_db < -6.0, "{d:?}");
+        assert!(
+            (d.time_ms - 375.0).abs() < 2.0 && d.repeat_hf_db < -6.0,
+            "{d:?}"
+        );
+        // Removing the measured delay restores the dry signal.
+        let y = feedback_delay(&dry, fs, 0.375, 0.6, 0.5, None);
+        let d = delay(&y, fs, None, 1.0).unwrap();
+        let x = remove_delay(&y, fs, &d);
+        let err: f32 = x
+            .iter()
+            .zip(&dry)
+            .map(|(a, b)| (a - b) * (a - b))
+            .sum::<f32>()
+            / dry.iter().map(|v| v * v).sum::<f32>();
+        assert!(err < 0.02, "residual {err}");
         // No delay → none.
         assert!(delay(&dry, fs, None, 1.0).is_none());
     }

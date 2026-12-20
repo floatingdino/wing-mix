@@ -58,10 +58,23 @@ impl Default for EqFitOptions {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Band {
     /// Butterworth high-pass, `slope` 12 or 24 dB/oct.
-    LowCut { freq: f32, slope: u8 },
-    LowShelf { freq: f32, gain_db: f32 },
-    HighShelf { freq: f32, gain_db: f32 },
-    Peak { freq: f32, gain_db: f32, q: f32 },
+    LowCut {
+        freq: f32,
+        slope: u8,
+    },
+    LowShelf {
+        freq: f32,
+        gain_db: f32,
+    },
+    HighShelf {
+        freq: f32,
+        gain_db: f32,
+    },
+    Peak {
+        freq: f32,
+        gain_db: f32,
+        q: f32,
+    },
 }
 
 impl Band {
@@ -72,16 +85,27 @@ impl Band {
                 let n = if slope >= 24 { 4 } else { 2 };
                 -10.0 * (1.0 + (freq / f).powi(2 * n)).log10()
             }
-            Band::LowShelf { freq, gain_db } => Biquad::shelf(fs as f64, freq as f64, gain_db as f64, false).mag_db(fs as f64, f as f64) as f32,
-            Band::HighShelf { freq, gain_db } => Biquad::shelf(fs as f64, freq as f64, gain_db as f64, true).mag_db(fs as f64, f as f64) as f32,
-            Band::Peak { freq, gain_db, q } => Biquad::peaking(fs as f64, freq as f64, gain_db as f64, q as f64).mag_db(fs as f64, f as f64) as f32,
+            Band::LowShelf { freq, gain_db } => {
+                Biquad::shelf(fs as f64, freq as f64, gain_db as f64, false)
+                    .mag_db(fs as f64, f as f64) as f32
+            }
+            Band::HighShelf { freq, gain_db } => {
+                Biquad::shelf(fs as f64, freq as f64, gain_db as f64, true)
+                    .mag_db(fs as f64, f as f64) as f32
+            }
+            Band::Peak { freq, gain_db, q } => {
+                Biquad::peaking(fs as f64, freq as f64, gain_db as f64, q as f64)
+                    .mag_db(fs as f64, f as f64) as f32
+            }
         }
     }
 
     fn params(&self) -> Vec<f32> {
         match *self {
             Band::LowCut { freq, .. } => vec![freq.log2()],
-            Band::LowShelf { freq, gain_db } | Band::HighShelf { freq, gain_db } => vec![freq.log2(), gain_db],
+            Band::LowShelf { freq, gain_db } | Band::HighShelf { freq, gain_db } => {
+                vec![freq.log2(), gain_db]
+            }
             Band::Peak { freq, gain_db, q } => vec![freq.log2(), gain_db, q.log2()],
         }
     }
@@ -90,9 +114,18 @@ impl Band {
         let f = p[0].exp2().clamp(20.0, 20000.0);
         let g = |v: f32| v.clamp(-o.max_gain_db, o.max_gain_db);
         match *self {
-            Band::LowCut { slope, .. } => Band::LowCut { freq: f.min(1000.0), slope },
-            Band::LowShelf { .. } => Band::LowShelf { freq: f.min(2000.0), gain_db: g(p[1]) },
-            Band::HighShelf { .. } => Band::HighShelf { freq: f.max(500.0), gain_db: g(p[1]) },
+            Band::LowCut { slope, .. } => Band::LowCut {
+                freq: f.min(1000.0),
+                slope,
+            },
+            Band::LowShelf { .. } => Band::LowShelf {
+                freq: f.min(2000.0),
+                gain_db: g(p[1]),
+            },
+            Band::HighShelf { .. } => Band::HighShelf {
+                freq: f.max(500.0),
+                gain_db: g(p[1]),
+            },
             Band::Peak { .. } => Band::Peak {
                 freq: f,
                 gain_db: g(p[1]),
@@ -104,7 +137,9 @@ impl Band {
     fn gain(&self) -> f32 {
         match *self {
             Band::LowCut { .. } => 0.0,
-            Band::LowShelf { gain_db, .. } | Band::HighShelf { gain_db, .. } | Band::Peak { gain_db, .. } => gain_db,
+            Band::LowShelf { gain_db, .. }
+            | Band::HighShelf { gain_db, .. }
+            | Band::Peak { gain_db, .. } => gain_db,
         }
     }
 }
@@ -156,7 +191,10 @@ impl Problem<'_> {
         let ws: f32 = self.w.iter().sum::<f32>().max(1e-9);
         // Broadband gain: median of the residual over the weighted points (robust: an EQ leaves most of the
         // spectrum alone, so the median is the "flat" level and peaks/shelves stand out from it).
-        let d: Vec<f32> = (0..r.len()).filter(|&i| self.w[i] > 0.0).map(|i| self.t[i] - r[i]).collect();
+        let d: Vec<f32> = (0..r.len())
+            .filter(|&i| self.w[i] > 0.0)
+            .map(|i| self.t[i] - r[i])
+            .collect();
         let gain = crate::util::median(&d);
         let mut se = 0.0;
         let mut mx = 0.0f32;
@@ -233,21 +271,43 @@ impl Problem<'_> {
 /// Fit an EQ to `target_db` sampled at `freqs` (ascending Hz). `weights` (≥ 0) mark how much each point counts
 /// (0 = ignore); `None` = all 1.
 pub fn fit(freqs: &[f32], target_db: &[f32], weights: Option<&[f32]>, o: &EqFitOptions) -> EqFit {
-    let w = weights.map(|w| w.to_vec()).unwrap_or_else(|| vec![1.0; freqs.len()]);
-    let pb = Problem { f: freqs, t: target_db, w, o };
+    let w = weights
+        .map(|w| w.to_vec())
+        .unwrap_or_else(|| vec![1.0; freqs.len()]);
+    let pb = Problem {
+        f: freqs,
+        t: target_db,
+        w,
+        o,
+    };
     let mut bands: Vec<Band> = Vec::new();
     let initial = pb.err(&bands);
     let valid: Vec<usize> = (0..freqs.len()).filter(|&i| pb.w[i] > 0.0).collect();
     if valid.len() < 4 {
         let (g, e, m) = pb.eval(&bands);
-        return EqFit { gain_db: g, bands, rms_error_db: e, max_error_db: m, initial_rms_db: initial, fs: o.fs };
+        return EqFit {
+            gain_db: g,
+            bands,
+            rms_error_db: e,
+            max_error_db: m,
+            initial_rms_db: initial,
+            fs: o.fs,
+        };
     }
     // 1. Low cut when the bottom end falls steeply.
     if o.allow_low_cut {
         let r = pb.residual(&bands);
         let i0 = valid[0];
-        let i1 = valid.iter().cloned().find(|&i| freqs[i] >= freqs[i0] * 2.0).unwrap_or(i0);
-        let slope = if i1 > i0 { (r[i1] - r[i0]) / (freqs[i1] / freqs[i0]).log2() } else { 0.0 };
+        let i1 = valid
+            .iter()
+            .cloned()
+            .find(|&i| freqs[i] >= freqs[i0] * 2.0)
+            .unwrap_or(i0);
+        let slope = if i1 > i0 {
+            (r[i1] - r[i0]) / (freqs[i1] / freqs[i0]).log2()
+        } else {
+            0.0
+        };
         if slope > 8.0 && r[i0] < -6.0 {
             let mut best: Option<(f32, Band)> = None;
             for s in [12u8, 24] {
@@ -297,7 +357,10 @@ fn greedy(pb: &Problem<'_>, mut bands: Vec<Band>, shelves_first: bool) -> Vec<Ba
         let r = pb.residual(&bands);
         let has_ls = bands.iter().any(|b| matches!(b, Band::LowShelf { .. }));
         let has_hs = bands.iter().any(|b| matches!(b, Band::HighShelf { .. }));
-        let n_pk = bands.iter().filter(|b| matches!(b, Band::Peak { .. })).count();
+        let n_pk = bands
+            .iter()
+            .filter(|b| matches!(b, Band::Peak { .. }))
+            .count();
         let mut cands: Vec<Band> = Vec::new();
         if o.allow_shelves && !has_ls {
             cands.push(best_shelf(pb, &bands, &r, false));
@@ -328,7 +391,13 @@ fn greedy(pb: &Problem<'_>, mut bands: Vec<Band>, shelves_first: bool) -> Vec<Ba
             _ if shelf_phase => shelf_phase = false,
             _ => break,
         }
-        if shelf_phase && bands.iter().filter(|b| matches!(b, Band::LowShelf { .. } | Band::HighShelf { .. })).count() == 2 {
+        if shelf_phase
+            && bands
+                .iter()
+                .filter(|b| matches!(b, Band::LowShelf { .. } | Band::HighShelf { .. }))
+                .count()
+                == 2
+        {
             shelf_phase = false;
         }
     }
@@ -341,7 +410,11 @@ fn greedy(pb: &Problem<'_>, mut bands: Vec<Band>, shelves_first: bool) -> Vec<Ba
 
 fn best_shelf(pb: &Problem<'_>, bands: &[Band], r: &[f32], high: bool) -> Band {
     let mut best: Option<(f32, Band)> = None;
-    let (mut f, end) = if high { (1000.0f32, 16000.0) } else { (40.0f32, 800.0) };
+    let (mut f, end) = if high {
+        (1000.0f32, 16000.0)
+    } else {
+        (40.0f32, 800.0)
+    };
     while f <= end {
         // Gain: weighted mean residual beyond the corner minus the mean of the rest.
         let (mut a, mut wa, mut b, mut wb) = (0.0, 0.0, 0.0, 0.0);
@@ -357,7 +430,17 @@ fn best_shelf(pb: &Problem<'_>, bands: &[Band], r: &[f32], high: bool) -> Band {
         }
         if wa > 0.0 && wb > 0.0 {
             let g = (a / wa - b / wb).clamp(-pb.o.max_gain_db, pb.o.max_gain_db);
-            let band = if high { Band::HighShelf { freq: f, gain_db: g } } else { Band::LowShelf { freq: f, gain_db: g } };
+            let band = if high {
+                Band::HighShelf {
+                    freq: f,
+                    gain_db: g,
+                }
+            } else {
+                Band::LowShelf {
+                    freq: f,
+                    gain_db: g,
+                }
+            };
             let mut t = bands.to_vec();
             t.push(band);
             let e = pb.err(&t);
@@ -368,9 +451,15 @@ fn best_shelf(pb: &Problem<'_>, bands: &[Band], r: &[f32], high: bool) -> Band {
         f *= 2f32.powf(1.0 / 6.0);
     }
     best.map(|b| b.1).unwrap_or(if high {
-        Band::HighShelf { freq: 8000.0, gain_db: 0.0 }
+        Band::HighShelf {
+            freq: 8000.0,
+            gain_db: 0.0,
+        }
     } else {
-        Band::LowShelf { freq: 100.0, gain_db: 0.0 }
+        Band::LowShelf {
+            freq: 100.0,
+            gain_db: 0.0,
+        }
     })
 }
 
@@ -387,7 +476,10 @@ fn peaks_from_residual(pb: &Problem<'_>, r: &[f32], n: usize) -> Vec<Band> {
         if r[i].abs() < pb.o.min_gain_db * 0.5 {
             break;
         }
-        if picked.iter().all(|&j| (pb.f[i] / pb.f[j]).log2().abs() >= 0.5) {
+        if picked
+            .iter()
+            .all(|&j| (pb.f[i] / pb.f[j]).log2().abs() >= 0.5)
+        {
             picked.push(i);
         }
     }
@@ -406,8 +498,16 @@ fn peak_at(pb: &Problem<'_>, r: &[f32], i: usize) -> Band {
     while hi + 1 < r.len() && r[hi + 1] * g.signum() > half {
         hi += 1;
     }
-    let f_lo = if lo > 0 { (pb.f[lo] * pb.f[lo - 1]).sqrt() } else { pb.f[lo] / 1.06 };
-    let f_hi = if hi + 1 < r.len() { (pb.f[hi] * pb.f[hi + 1]).sqrt() } else { pb.f[hi] * 1.06 };
+    let f_lo = if lo > 0 {
+        (pb.f[lo] * pb.f[lo - 1]).sqrt()
+    } else {
+        pb.f[lo] / 1.06
+    };
+    let f_hi = if hi + 1 < r.len() {
+        (pb.f[hi] * pb.f[hi + 1]).sqrt()
+    } else {
+        pb.f[hi] * 1.06
+    };
     let bw = (f_hi / f_lo).log2().max(0.1);
     let q = (2f32.powf(bw)).sqrt() / (2f32.powf(bw) - 1.0);
     Band::Peak {
@@ -422,19 +522,39 @@ mod tests {
     use super::*;
 
     fn grid() -> Vec<f32> {
-        (0..60).map(|k| 25.0 * 2f32.powf(k as f32 / 6.0)).filter(|f| *f < 18000.0).collect()
+        (0..60)
+            .map(|k| 25.0 * 2f32.powf(k as f32 / 6.0))
+            .filter(|f| *f < 18000.0)
+            .collect()
     }
 
     #[test]
     fn recovers_an_analytic_curve() {
         let f = grid();
         let truth = [
-            Band::LowShelf { freq: 120.0, gain_db: 4.0 },
-            Band::Peak { freq: 400.0, gain_db: -6.0, q: 2.0 },
-            Band::Peak { freq: 3000.0, gain_db: 5.0, q: 1.0 },
-            Band::HighShelf { freq: 9000.0, gain_db: -3.0 },
+            Band::LowShelf {
+                freq: 120.0,
+                gain_db: 4.0,
+            },
+            Band::Peak {
+                freq: 400.0,
+                gain_db: -6.0,
+                q: 2.0,
+            },
+            Band::Peak {
+                freq: 3000.0,
+                gain_db: 5.0,
+                q: 1.0,
+            },
+            Band::HighShelf {
+                freq: 9000.0,
+                gain_db: -3.0,
+            },
         ];
-        let t: Vec<f32> = f.iter().map(|&x| 2.0 + truth.iter().map(|b| b.mag_db(48000.0, x)).sum::<f32>()).collect();
+        let t: Vec<f32> = f
+            .iter()
+            .map(|&x| 2.0 + truth.iter().map(|b| b.mag_db(48000.0, x)).sum::<f32>())
+            .collect();
         let r = fit(&f, &t, None, &EqFitOptions::default());
         assert!(r.max_error_db < 0.8, "{r:?}");
         assert!((r.gain_db - 2.0).abs() < 1.0, "{}", r.gain_db);
@@ -446,7 +566,10 @@ mod tests {
     #[test]
     fn finds_a_low_cut() {
         let f = grid();
-        let lc = Band::LowCut { freq: 90.0, slope: 24 };
+        let lc = Band::LowCut {
+            freq: 90.0,
+            slope: 24,
+        };
         let t: Vec<f32> = f.iter().map(|&x| lc.mag_db(48000.0, x)).collect();
         let r = fit(&f, &t, None, &EqFitOptions::default());
         assert!(r.max_error_db < 1.0, "{r:?}");

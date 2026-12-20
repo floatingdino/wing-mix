@@ -21,7 +21,9 @@ const NFFT: usize = 1 << 14;
 
 /// 1/6-octave centres (Hz).
 pub fn ltas_centres() -> Vec<f32> {
-    (0..N_LTAS).map(|i| 1000.0 * 2f32.powf((i as i32 + K0) as f32 / 6.0)).collect()
+    (0..N_LTAS)
+        .map(|i| 1000.0 * 2f32.powf((i as i32 + K0) as f32 / 6.0))
+        .collect()
 }
 
 /// Long-term spectrum (dB power density per 1/6-oct band) of `x`.
@@ -108,7 +110,9 @@ fn weights(a: &[f32], b: &[f32]) -> Vec<f32> {
     ltas_centres()
         .iter()
         .enumerate()
-        .map(|(i, &f)| (a[i] > ma - 60.0 && b[i] > mb - 60.0 && (25.0..=16500.0).contains(&f)) as u8 as f32)
+        .map(|(i, &f)| {
+            (a[i] > ma - 60.0 && b[i] > mb - 60.0 && (25.0..=16500.0).contains(&f)) as u8 as f32
+        })
         .collect()
 }
 
@@ -156,7 +160,14 @@ pub fn analyse(x: &[f32], fs: f32, target: &[f32], bleed_factor: f32) -> ToneRep
         third_oct_db: third_octave(&l),
         centroid_hz: if den > 0.0 { (num / den) as f32 } else { 0.0 },
         tilt_db_per_oct: tilt,
-        vs_target: compare(&l, target, &EqFitOptions { fs, ..EqFitOptions::default() }),
+        vs_target: compare(
+            &l,
+            target,
+            &EqFitOptions {
+                fs,
+                ..EqFitOptions::default()
+            },
+        ),
         ltas_db: l,
         confidence: ((dur / 10.0).min(1.0) * bleed_factor).clamp(0.0, 1.0),
     }
@@ -191,8 +202,16 @@ mod tests {
             Biquad::peaking(fs as f64, 800.0, 6.0, 1.5).mag_db(fs as f64, f as f64) as f32
                 + Biquad::shelf(fs as f64, 6000.0, -4.0, true).mag_db(fs as f64, f as f64) as f32
         };
-        for f in ltas_centres().into_iter().filter(|f| (30.0..16000.0).contains(f)) {
-            assert!((fit.curve_db(f) - truth(f)).abs() < 1.0, "{f}: {} vs {}", fit.curve_db(f), truth(f));
+        for f in ltas_centres()
+            .into_iter()
+            .filter(|f| (30.0..16000.0).contains(f))
+        {
+            assert!(
+                (fit.curve_db(f) - truth(f)).abs() < 1.0,
+                "{f}: {} vs {}",
+                fit.curve_db(f),
+                truth(f)
+            );
         }
     }
 
@@ -207,6 +226,10 @@ mod tests {
         let mut r = crate::synth::Rng::new(9);
         let x: Vec<f32> = (0..96000).map(|_| 0.1 * r.bipolar()).collect();
         let t = analyse(&x, 48000.0, &p, 1.0);
-        assert!((t.tilt_db_per_oct - 3.0).abs() < 0.5, "{}", t.tilt_db_per_oct);
+        assert!(
+            (t.tilt_db_per_oct - 3.0).abs() < 0.5,
+            "{}",
+            t.tilt_db_per_oct
+        );
     }
 }

@@ -38,7 +38,9 @@ pub fn mono(channels: &[&[f32]]) -> Vec<f32> {
         n => {
             let len = channels.iter().map(|c| c.len()).min().unwrap_or(0);
             let k = 1.0 / n as f32;
-            (0..len).map(|i| channels.iter().map(|c| c[i]).sum::<f32>() * k).collect()
+            (0..len)
+                .map(|i| channels.iter().map(|c| c[i]).sum::<f32>() * k)
+                .collect()
         }
     }
 }
@@ -108,7 +110,11 @@ pub fn linreg(x: &[f32], y: &[f32]) -> Option<(f32, f32, f32)> {
     }
     let b = sxy / sxx;
     let a = my - b * mx;
-    let r2 = if syy <= 1e-12 { 1.0 } else { (sxy * sxy) / (sxx * syy) };
+    let r2 = if syy <= 1e-12 {
+        1.0
+    } else {
+        (sxy * sxy) / (sxx * syy)
+    };
     Some((a as f32, b as f32, r2 as f32))
 }
 
@@ -152,14 +158,20 @@ impl Biquad {
     pub fn highpass(fs: f64, f: f64, q: f64) -> Self {
         let (c, s) = Self::w(fs, f);
         let al = s / (2.0 * q);
-        Self::norm([(1.0 + c) / 2.0, -(1.0 + c), (1.0 + c) / 2.0], [1.0 + al, -2.0 * c, 1.0 - al])
+        Self::norm(
+            [(1.0 + c) / 2.0, -(1.0 + c), (1.0 + c) / 2.0],
+            [1.0 + al, -2.0 * c, 1.0 - al],
+        )
     }
 
     /// 2nd-order low-pass.
     pub fn lowpass(fs: f64, f: f64, q: f64) -> Self {
         let (c, s) = Self::w(fs, f);
         let al = s / (2.0 * q);
-        Self::norm([(1.0 - c) / 2.0, 1.0 - c, (1.0 - c) / 2.0], [1.0 + al, -2.0 * c, 1.0 - al])
+        Self::norm(
+            [(1.0 - c) / 2.0, 1.0 - c, (1.0 - c) / 2.0],
+            [1.0 + al, -2.0 * c, 1.0 - al],
+        )
     }
 
     /// Band-pass with 0 dB peak gain.
@@ -174,7 +186,10 @@ impl Biquad {
         let (c, s) = Self::w(fs, f);
         let a = 10f64.powf(gain_db / 40.0);
         let al = s / (2.0 * q);
-        Self::norm([1.0 + al * a, -2.0 * c, 1.0 - al * a], [1.0 + al / a, -2.0 * c, 1.0 - al / a])
+        Self::norm(
+            [1.0 + al * a, -2.0 * c, 1.0 - al * a],
+            [1.0 + al / a, -2.0 * c, 1.0 - al / a],
+        )
     }
 
     /// Shelf with slope `S = 1` (`high` = high shelf).
@@ -185,13 +200,29 @@ impl Biquad {
         let sa = 2.0 * a.sqrt() * al;
         if high {
             Self::norm(
-                [a * ((a + 1.0) + (a - 1.0) * c + sa), -2.0 * a * ((a - 1.0) + (a + 1.0) * c), a * ((a + 1.0) + (a - 1.0) * c - sa)],
-                [(a + 1.0) - (a - 1.0) * c + sa, 2.0 * ((a - 1.0) - (a + 1.0) * c), (a + 1.0) - (a - 1.0) * c - sa],
+                [
+                    a * ((a + 1.0) + (a - 1.0) * c + sa),
+                    -2.0 * a * ((a - 1.0) + (a + 1.0) * c),
+                    a * ((a + 1.0) + (a - 1.0) * c - sa),
+                ],
+                [
+                    (a + 1.0) - (a - 1.0) * c + sa,
+                    2.0 * ((a - 1.0) - (a + 1.0) * c),
+                    (a + 1.0) - (a - 1.0) * c - sa,
+                ],
             )
         } else {
             Self::norm(
-                [a * ((a + 1.0) - (a - 1.0) * c + sa), 2.0 * a * ((a - 1.0) - (a + 1.0) * c), a * ((a + 1.0) - (a - 1.0) * c - sa)],
-                [(a + 1.0) + (a - 1.0) * c + sa, -2.0 * ((a - 1.0) + (a + 1.0) * c), (a + 1.0) + (a - 1.0) * c - sa],
+                [
+                    a * ((a + 1.0) - (a - 1.0) * c + sa),
+                    2.0 * a * ((a - 1.0) - (a + 1.0) * c),
+                    a * ((a + 1.0) - (a - 1.0) * c - sa),
+                ],
+                [
+                    (a + 1.0) + (a - 1.0) * c + sa,
+                    -2.0 * ((a - 1.0) + (a + 1.0) * c),
+                    (a + 1.0) + (a - 1.0) * c - sa,
+                ],
             )
         }
     }
@@ -204,7 +235,9 @@ impl Biquad {
         let ni = -(self.b[1] * s1 + self.b[2] * s2);
         let dr = 1.0 + self.a[0] * c1 + self.a[1] * c2;
         let di = -(self.a[0] * s1 + self.a[1] * s2);
-        10.0 * ((nr * nr + ni * ni) / (dr * dr + di * di)).max(1e-30).log10()
+        10.0 * ((nr * nr + ni * ni) / (dr * dr + di * di))
+            .max(1e-30)
+            .log10()
     }
 
     /// Filter in place (transposed direct form II).
@@ -287,7 +320,9 @@ impl Fft {
             }
             None => self.inp[..m].copy_from_slice(&x[..m]),
         }
-        let _ = self.plan.process_with_scratch(&mut self.inp, &mut self.out, &mut self.scratch);
+        let _ = self
+            .plan
+            .process_with_scratch(&mut self.inp, &mut self.out, &mut self.scratch);
         out.clear();
         out.extend(self.out.iter().map(|c| c.norm_sqr()));
     }
@@ -297,7 +332,9 @@ impl Fft {
         self.inp.iter_mut().for_each(|v| *v = 0.0);
         let m = x.len().min(self.n);
         self.inp[..m].copy_from_slice(&x[..m]);
-        let _ = self.plan.process_with_scratch(&mut self.inp, &mut self.out, &mut self.scratch);
+        let _ = self
+            .plan
+            .process_with_scratch(&mut self.inp, &mut self.out, &mut self.scratch);
         out.clear();
         out.extend_from_slice(&self.out);
     }
@@ -395,10 +432,15 @@ mod tests {
     fn biquad_filter_matches_analytic_response() {
         let fs = 48000.0;
         let mut b = Biquad::highpass(fs, 1000.0, std::f64::consts::FRAC_1_SQRT_2);
-        let mut x: Vec<f32> = (0..48000).map(|i| (2.0 * std::f32::consts::PI * 250.0 * i as f32 / 48000.0).sin()).collect();
+        let mut x: Vec<f32> = (0..48000)
+            .map(|i| (2.0 * std::f32::consts::PI * 250.0 * i as f32 / 48000.0).sin())
+            .collect();
         b.process(&mut x);
         let measured = amp_db(peak_abs(&x[24000..]));
         let analytic = b.mag_db(fs, 250.0) as f32;
-        assert!((measured - analytic).abs() < 0.2, "{measured} vs {analytic}");
+        assert!(
+            (measured - analytic).abs() < 0.2,
+            "{measured} vs {analytic}"
+        );
     }
 }

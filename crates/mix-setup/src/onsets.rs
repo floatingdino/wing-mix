@@ -101,7 +101,10 @@ pub fn detect(x: &[f32], fs: f32, p: &OnsetParams) -> Vec<Hit> {
             let (pk, _) = env[t..pe]
                 .iter()
                 .enumerate()
-                .fold((0, f32::MIN), |(bi, bv), (i, v)| if *v > bv { (i, *v) } else { (bi, bv) });
+                .fold(
+                    (0, f32::MIN),
+                    |(bi, bv), (i, v)| if *v > bv { (i, *v) } else { (bi, bv) },
+                );
             starts.push((s, t + pk));
             last = Some(t);
             t += spacing;
@@ -114,11 +117,16 @@ pub fn detect(x: &[f32], fs: f32, p: &OnsetParams) -> Vec<Hit> {
     for (i, &(s, pk)) in starts.iter().enumerate() {
         // Envelope frame f covers samples ..(f+1)*hop; onset at the frame's first sample.
         let onset = (s * hop).min(n);
-        let end = starts.get(i + 1).map(|&(ns, _)| (ns * hop).min(n)).unwrap_or(n);
+        let end = starts
+            .get(i + 1)
+            .map(|&(ns, _)| (ns * hop).min(n))
+            .unwrap_or(n);
         // Sample-accurate peak within the peak frame region.
         let pa = (pk.saturating_sub(1)) * hop;
         let pb = ((pk + 1) * hop).min(n);
-        let peak = (pa..pb).max_by(|&a, &b| x[a].abs().total_cmp(&x[b].abs())).unwrap_or(onset);
+        let peak = (pa..pb)
+            .max_by(|&a, &b| x[a].abs().total_cmp(&x[b].abs()))
+            .unwrap_or(onset);
         hits.push(Hit {
             onset,
             peak: peak.max(onset),
@@ -137,13 +145,22 @@ mod tests {
     #[test]
     fn finds_every_hit_of_a_drum_track() {
         let fs = 48000.0;
-        for (spec, n) in [(synth::DrumSpec::kick(50.0), 12), (synth::DrumSpec::snare(190.0), 12), (synth::DrumSpec::tom(110.0), 12)] {
+        for (spec, n) in [
+            (synth::DrumSpec::kick(50.0), 12),
+            (synth::DrumSpec::snare(190.0), 12),
+            (synth::DrumSpec::tom(110.0), 12),
+        ] {
             let x = synth::drum_track(&spec, fs, 6.0, 0.5, 3);
             let hits = detect(&x, fs, &OnsetParams::default());
             assert_eq!(hits.len(), n, "{spec:?}");
             for (k, h) in hits.iter().enumerate() {
                 let truth = (k as f32 * 0.5 * fs) as usize + synth::LEAD_IN;
-                assert!((h.onset as i64 - truth as i64).abs() < (0.002 * fs) as i64, "{} vs {}", h.onset, truth);
+                assert!(
+                    (h.onset as i64 - truth as i64).abs() < (0.002 * fs) as i64,
+                    "{} vs {}",
+                    h.onset,
+                    truth
+                );
             }
         }
     }
