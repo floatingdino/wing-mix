@@ -2,7 +2,7 @@
 id: M075
 title: Setup feedback in WingMix GUI, daemon protocol and CLI
 stage: S4
-status: review
+status: done
 owner: agent-M075
 depends: [M074]
 branch: task/M075
