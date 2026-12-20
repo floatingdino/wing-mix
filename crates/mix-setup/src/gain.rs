@@ -1,8 +1,8 @@
 //! Gain staging: sample peak, true peak (4× oversampled, BS.1770-style), RMS, active level, noise floor, headroom
 //! and the input trim that puts the source at the preamp targets.
 //!
-//! - Active level: RMS over 400 ms blocks (100 ms hop) that are within 20 dB of the loudest block's p95 (a
-//!   relative gate like BS.1770's, unweighted), so the level is "while playing".
+//! - Active level: RMS over 400 ms blocks (100 ms hop) that are within 10 dB of the blocks' p95 (a relative
+//!   gate like BS.1770's, unweighted), so the level is "while playing".
 //! - Noise floor: 5th percentile of 50 ms block RMS, digital silence (< -140 dBFS) excluded.
 //! - Recommended trim: `min(target_avg - active, target_peak - true_peak)`; `limited_by` says which bound wins.
 //!   Defaults: -18 dBFS average, -6 dBFS peak (input-referred, i.e. what the WING preamp should see).
@@ -102,7 +102,7 @@ fn block_db(x: &[f32], fs: f32, win_s: f32, hop_s: f32) -> Vec<f32> {
 pub fn active_rms_db(x: &[f32], fs: f32) -> f32 {
     let b = block_db(x, fs, 0.4, 0.1);
     let top = percentile(&b, 0.95);
-    let act: Vec<f32> = b.iter().cloned().filter(|v| *v > top - 20.0 && *v > -120.0).collect();
+    let act: Vec<f32> = b.iter().cloned().filter(|v| *v > top - 10.0 && *v > -120.0).collect();
     if act.is_empty() {
         return crate::util::DB_FLOOR;
     }
@@ -168,11 +168,12 @@ mod tests {
     #[test]
     fn levels_floor_and_trim() {
         let fs = 48000.0;
-        // 1 s of -20 dBFS-RMS sine bursts alternating with 1 s of -70 dBFS noise.
+        // 3 s of -20 dBFS-RMS sine alternating with 3 s of -70 dBFS noise (blocks straddling the edges pull the
+        // gated level ~0.4 dB down, as BS.1770 gating does).
         let mut r = crate::synth::Rng::new(1);
         let mut x = Vec::new();
         for k in 0..6 {
-            for i in 0..48000 {
+            for i in 0..144000 {
                 if k % 2 == 0 {
                     x.push(0.1414 * (2.0 * std::f32::consts::PI * 440.0 * i as f32 / fs).sin());
                 } else {
@@ -181,11 +182,11 @@ mod tests {
             }
         }
         let g = analyse(&[&x], fs, &GainTarget::default(), 1.0);
-        assert!((g.active_rms_dbfs + 20.0).abs() < 0.5, "{}", g.active_rms_dbfs);
+        assert!((g.active_rms_dbfs + 20.0).abs() < 0.6, "{}", g.active_rms_dbfs);
         assert!((g.noise_floor_dbfs + 70.0).abs() < 1.5, "{}", g.noise_floor_dbfs);
         assert!((g.peak_dbfs + 17.0).abs() < 0.1);
         // Average target -18 → +2 dB; peak target -6 → +11 dB; average wins.
-        assert!((g.recommended_trim_db - 2.0).abs() < 0.5);
+        assert!((g.recommended_trim_db - 2.0).abs() < 0.6);
         assert_eq!(g.limited_by, TrimLimit::Average);
         // Spiky source: the peak bound wins.
         let mut y = x.clone();

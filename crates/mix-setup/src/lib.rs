@@ -69,7 +69,7 @@ impl Instrument {
             Instrument::FloorTom
         } else if has("tom") {
             Instrument::Tom
-        } else if has("hat") || r == "hh" {
+        } else if has("hihat") || has("hi_hat") || r == "hh" || r.starts_with("hat") {
             Instrument::HiHat
         } else if has("cymbal") || has("ride") || has("crash") {
             Instrument::Cymbals

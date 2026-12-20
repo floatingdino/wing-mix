@@ -2,6 +2,7 @@
 //! glide, overtones, batter click and snare wires; plucked (additive) notes; reverb tails with known RT60,
 //! pre-delay and direct-to-reverb ratio; a feedback delay line; tanh drive.
 
+use crate::util::Biquad;
 use std::f32::consts::PI;
 
 /// Samples of silence before the first hit/note of every generated track.
@@ -229,7 +230,7 @@ pub struct ReverbSpec {
 }
 
 /// Isolated 10 ms noise bursts every `interval_s` with an exponential noise reverb tail per [`ReverbSpec`]
-/// (one-pole split filters), plus a -90 dBFS noise floor. Returns (left, right).
+/// (24 dB/oct split), plus a -90 dBFS noise floor. Returns (left, right).
 pub fn reverb_hits(spec: &ReverbSpec, fs: f32, dur_s: f32, interval_s: f32, seed: u64) -> (Vec<f32>, Vec<f32>) {
     let n = (dur_s * fs) as usize + LEAD_IN;
     let mut l = vec![0.0f32; n];
@@ -238,7 +239,6 @@ pub fn reverb_hits(spec: &ReverbSpec, fs: f32, dur_s: f32, interval_s: f32, seed
     let burst = (0.01 * fs) as usize;
     let tail_len = (spec.rt60_low_s.max(spec.rt60_high_s) * 1.3 * fs) as usize;
     let pd = (spec.predelay_s * fs) as usize;
-    let a = (-2.0 * PI * spec.split_hz / fs).exp();
     let kl = 6.9078 / spec.rt60_low_s;
     let kh = 6.9078 / spec.rt60_high_s;
     let mut k = 0;
@@ -256,17 +256,25 @@ pub fn reverb_hits(spec: &ReverbSpec, fs: f32, dur_s: f32, interval_s: f32, seed
             l[start + i] += v;
             r[start + i] += v;
         }
-        // Tail: split white noise into low/high parts, decay separately.
+        // Tail: independent low-passed and high-passed noises (two 2nd-order sections each, 24 dB/oct at
+        // `split_hz`), decaying separately; equal decay = plain white noise.
         let mut tails = [vec![0.0f32; tail_len], vec![0.0f32; tail_len]];
         for (ch, tail) in tails.iter_mut().enumerate() {
             let mut rng2 = Rng::new(if spec.decorrelated { seed * 7 + k as u64 * 2 + ch as u64 } else { seed * 7 + k as u64 * 2 });
-            let mut lp = 0.0f32;
+            let mut lo: Vec<f32> = (0..tail_len).map(|_| rng2.bipolar()).collect();
+            let mut hi: Vec<f32> = (0..tail_len).map(|_| rng2.bipolar()).collect();
+            if spec.rt60_low_s != spec.rt60_high_s {
+                let q = std::f64::consts::FRAC_1_SQRT_2;
+                for _ in 0..2 {
+                    Biquad::lowpass(fs as f64, spec.split_hz as f64, q).process(&mut lo);
+                    Biquad::highpass(fs as f64, spec.split_hz as f64, q).process(&mut hi);
+                }
+            } else {
+                hi.iter_mut().for_each(|v| *v = 0.0);
+            }
             for (i, o) in tail.iter_mut().enumerate() {
                 let t = i as f32 / fs;
-                let w = rng2.bipolar();
-                lp = (1.0 - a) * w + a * lp;
-                let hp = w - lp;
-                *o = lp * (-kl * t).exp() + hp * (-kh * t).exp();
+                *o = lo[i] * (-kl * t).exp() + hi[i] * (-kh * t).exp();
             }
         }
         let et: f64 = tails[0].iter().map(|v| (*v as f64) * (*v as f64)).sum();

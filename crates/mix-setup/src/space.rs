@@ -3,8 +3,8 @@
 //!
 //! **Reverb** uses isolated events (hits followed by ≥ 0.5 s without another hit). Per event and per band
 //! (broadband + octave bands 125 Hz .. 8 kHz, two cascaded band-passes):
-//! - noise floor = mean power of the event's last 100 ms; the tail ends where a 10 ms RMS falls within 5 dB of
-//!   it; the late part starts where the envelope is 10 dB below the event peak (past the direct sound);
+//! - noise floor = mean power of the event's last 100 ms; the tail ends at the last point where a 10 ms RMS is
+//!   more than 5 dB above it; the late part starts where the envelope is 10 dB below the event peak (past the direct sound);
 //! - Schroeder backward integration of the floor-subtracted power from the late start to the tail end; RT60 =
 //!   -60 / slope of the EDC regressed over -5..-25 dB (T20), or -5..-15 dB (T10) with less range.
 //!
@@ -83,7 +83,8 @@ fn event_rt60(y: &[f32], fs: f32) -> Option<Edc> {
         return None;
     }
     let ls = env.iter().position(|v| *v < pk - 10.0)?;
-    let te = ls + env[ls..].iter().position(|v| *v < floor_db + 5.0).unwrap_or(env.len() - ls);
+    // Tail end: the last point above floor + 5 dB (searching backwards skips a pre-delay gap).
+    let te = env.iter().rposition(|v| *v >= floor_db + 5.0).map(|i| i + 1).unwrap_or(0);
     if te <= ls + 20 {
         return None;
     }
@@ -126,6 +127,15 @@ fn isolated(hits: &[Hit], fs: f32) -> Vec<Hit> {
 /// Reverb analysis over `channels` (`None` without isolated events or measurable decay).
 pub fn reverb(channels: &[&[f32]], fs: f32, hits: &[Hit], bleed_factor: f32) -> Option<ReverbReport> {
     let x = crate::util::mono(channels);
+    // Level signal: channel-power mean (a decorrelated tail loses 3 dB in a mono fold-down, the direct sound
+    // does not, so direct-to-reverb must not be measured on the mono sum). Decay rates are unaffected.
+    let pw: Vec<f32> = if channels.len() >= 2 {
+        (0..x.len())
+            .map(|i| (channels.iter().map(|c| c[i] * c[i]).sum::<f32>() / channels.len() as f32).sqrt())
+            .collect()
+    } else {
+        x.clone()
+    };
     let ev = isolated(hits, fs);
     if ev.is_empty() {
         return None;
@@ -137,21 +147,21 @@ pub fn reverb(channels: &[&[f32]], fs: f32, hits: &[Hit], bleed_factor: f32) -> 
     let mut sm = Vec::new();
     let hop = (0.001 * fs) as usize;
     for h in &ev {
-        let y = &x[h.peak..h.end];
+        let y = &pw[h.peak..h.end];
         if let Some(e) = event_rt60(y, fs) {
             rts.push(e.rt60);
         } else {
             continue;
         }
         // Reverb model from the late envelope.
-        let env = rms_env_db(&x[h.onset..h.end], hop, (0.003 * fs) as usize);
+        let env = rms_env_db(&pw[h.onset..h.end], hop, (0.003 * fs) as usize);
         let pk = env.iter().cloned().fold(f32::MIN, f32::max);
         let tail_n = 100.min(env.len() / 4);
         let floor = median(&env[env.len() - tail_n..]);
         let Some(ls) = env.iter().position(|v| *v < pk - 10.0) else {
             continue;
         };
-        let te = ls + env[ls..].iter().position(|v| *v < floor + 10.0).unwrap_or(env.len() - ls);
+        let te = env.iter().rposition(|v| *v >= floor + 10.0).map(|i| i + 1).unwrap_or(0);
         let a = ls + 30;
         if te <= a + 30 {
             continue;

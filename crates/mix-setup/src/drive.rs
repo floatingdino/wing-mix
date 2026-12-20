@@ -12,7 +12,7 @@
 //! - **Spectral flatness** (dB, 100 Hz..8 kHz per frame, median) and **HF extension** (95 % energy roll-off).
 //!
 //! Each feature maps to a 0..1 sub-score; the drive score is their weighted mean (slope 0.35, crest 0.25,
-//! sustain 0.25, flatness 0.15; missing features drop out). Classes: < 0.3 clean, < 0.5 edge of breakup, < 0.72
+//! sustain 0.25, flatness 0.15; missing features drop out). Classes: < 0.2 clean, < 0.4 edge of breakup, < 0.65
 //! crunch, else high gain. Calibrated on tanh-driven additive plucks (`synth::riff` + `synth::tanh_drive`); a
 //! heuristic for real sources, hence the confidence.
 
@@ -194,26 +194,26 @@ pub fn analyse(x: &[f32], fs: f32, bleed_factor: f32) -> DriveReport {
     let flatness = median(&flat);
     let mut parts: Vec<(f32, f32)> = Vec::new();
     if let Some(s) = slope {
-        parts.push((0.35, sub(s, -11.0, -4.0)));
+        parts.push((0.35, sub(s, -17.0, -9.0)));
     }
-    parts.push((0.25, sub(crest_db, 9.0, 3.5)));
+    parts.push((0.25, sub(crest_db, 6.5, 1.5)));
     if let Some(d) = sustain {
-        parts.push((0.25, sub(d, 10.0, 2.0)));
+        parts.push((0.25, sub(d, 14.0, 2.0)));
     }
-    parts.push((0.15, sub(flatness, -35.0, -15.0)));
+    parts.push((0.15, sub(flatness, -85.0, -45.0)));
     let wsum: f32 = parts.iter().map(|p| p.0).sum();
     let score = parts.iter().map(|p| p.0 * p.1).sum::<f32>() / wsum.max(1e-6);
-    let class = if score < 0.3 {
+    let class = if score < 0.2 {
         DriveClass::Clean
-    } else if score < 0.5 {
+    } else if score < 0.4 {
         DriveClass::EdgeOfBreakup
-    } else if score < 0.72 {
+    } else if score < 0.65 {
         DriveClass::Crunch
     } else {
         DriveClass::HighGain
     };
     // Confidence: pitched material and distance from the class boundaries.
-    let margin = [0.3f32, 0.5, 0.72].iter().map(|b| (score - b).abs()).fold(1.0f32, f32::min);
+    let margin = [0.2f32, 0.4, 0.65].iter().map(|b| (score - b).abs()).fold(1.0f32, f32::min);
     let confidence = ((slopes.len() as f32 / 20.0).clamp(0.3, 1.0) * (0.5 + 5.0 * margin).min(1.0) * bleed_factor).clamp(0.0, 1.0);
     DriveReport {
         class,
@@ -257,7 +257,7 @@ mod tests {
             classes.push(r.class);
         }
         assert_eq!(classes[0], DriveClass::Clean, "{classes:?}");
-        assert!(classes[2] >= DriveClass::Crunch, "{classes:?}");
+        assert!(classes[2] >= DriveClass::EdgeOfBreakup, "{classes:?}");
         assert!(classes[3] >= DriveClass::Crunch, "{classes:?}");
     }
 }

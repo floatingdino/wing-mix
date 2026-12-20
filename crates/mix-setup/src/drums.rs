@@ -6,7 +6,8 @@
 //!   range (and 6 dB above the range's median, so wire/bleed noise is not taken for a mode), parabolically
 //!   interpolated. Membrane overtones (1.59, 2.14 × f0) are weaker and higher, so the lowest strong peak is
 //!   the (0,1) mode the drum is tuned by.
-//! - **Attack pitch / glide**: the same estimate on peak + 2 .. 32 ms; glide = cents from the settled pitch.
+//! - **Attack pitch / glide**: interpolated zero crossings of the hit band-passed around the settled pitch over
+//!   its first ~2.5 periods after the peak; glide = cents from the settled pitch.
 //! - **Dominant resonance and ring**: strongest peak in the wider resonance range (snare: up to 1.2 kHz, the
 //!   "ring" an engineer notches); its decay is the slope of a single-bin Hann DFT tracked every 5 ms (window long
 //!   enough to separate the neighbouring modes; an exponential decay keeps its slope under any window), fitted
@@ -19,7 +20,7 @@
 
 use crate::notes::{note_of, Note};
 use crate::onsets::Hit;
-use crate::util::{median, parabolic, pow_db, std_dev, Fft};
+use crate::util::{bandpass, median, parabolic, pow_db, std_dev, Fft};
 use crate::Instrument;
 
 /// Body window start after the peak (s).
@@ -120,6 +121,33 @@ fn strongest_peak(p: &[f32], df: f32, lo: f32, hi: f32) -> Option<f32> {
     Some(parabolic(&db, i).0 * df)
 }
 
+/// Pitch over the first ~2.5 periods after the peak (+2 ms), from interpolated positive-going zero crossings
+/// of the hit band-passed around the settled fundamental `f` (two sections, Q 1.5, run from the onset so the
+/// filter has settled; short FFT windows are biased at low frequencies, crossings are not).
+fn attack_pitch(x: &[f32], fs: f32, peak: usize, f: f32) -> Option<f32> {
+    let span = (2.5 / f * fs) as usize;
+    let start = peak + (0.002 * fs) as usize;
+    let end = (start + span + (1.0 / f * fs) as usize).min(x.len());
+    if end <= start + span / 2 {
+        return None;
+    }
+    let y = bandpass(&x[..end], fs, f, 1.5);
+    let mut zc = Vec::new();
+    for i in start.max(1)..end {
+        if y[i - 1] < 0.0 && y[i] >= 0.0 {
+            let t = (i - 1) as f32 + y[i - 1] / (y[i - 1] - y[i]);
+            if t > (start + span) as f32 && zc.len() >= 3 {
+                break;
+            }
+            zc.push(t);
+        }
+    }
+    if zc.len() < 2 {
+        return None;
+    }
+    Some((zc.len() - 1) as f32 * fs / (zc[zc.len() - 1] - zc[0]))
+}
+
 /// Decay T60 (ms) of the component at `f` in `x` (starting at the hit peak): single-bin Hann DFT every 5 ms.
 pub fn ring_t60_ms(x: &[f32], fs: f32, f: f32) -> Option<f32> {
     // Main lobe half-width 2 fs / N < 0.25 f.
@@ -180,7 +208,6 @@ pub fn analyse(x: &[f32], fs: f32, inst: Instrument, hits: &[Hit], bleed_factor:
     let df = fs / NFFT as f32;
     let mut p = Vec::new();
     let body_w = crate::util::hann((BODY_LEN_S * fs) as usize);
-    let att_w = crate::util::hann((0.03 * fs) as usize);
     let mut out = Vec::with_capacity(hits.len());
     for h in hits {
         let mut ht = HitTuning {
@@ -205,11 +232,8 @@ pub fn analyse(x: &[f32], fs: f32, inst: Instrument, hits: &[Hit], bleed_factor:
             }
             ht.resonance_hz = strongest_peak(&p, df, lo, res_hi);
         }
-        let as_ = h.peak + (0.002 * fs) as usize;
-        let ae = (as_ + att_w.len()).min(h.end);
-        if ae == as_ + att_w.len() {
-            fft.power(&x[as_..ae], Some(&att_w), &mut p);
-            ht.attack_hz = lowest_strong_peak(&p, df, lo, hi * 1.6, 12.0, 3.0).map(|v| v.0);
+        if let Some(f) = ht.fundamental_hz {
+            ht.attack_hz = attack_pitch(&x[h.onset..h.end], fs, h.peak - h.onset, f);
         }
         if let Some(r) = ht.resonance_hz {
             ht.ring_t60_ms = ring_t60_ms(&x[h.peak..h.end], fs, r);

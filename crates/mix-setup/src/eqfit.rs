@@ -7,14 +7,17 @@
 //! curve within ±1.5 dB).
 //!
 //! Method (greedy + joint coordinate descent):
-//! 1. The broadband gain is solved in closed form at every evaluation (weighted mean of the residual).
+//! 1. The broadband gain is the median of the residual at every evaluation (robust "flat" level: an EQ leaves
+//!    most of the spectrum alone).
 //! 2. A low cut (Butterworth 12/24 dB/oct, grid over 20..500 Hz) is tried when the curve falls steeply at its
 //!    bottom end.
-//! 3. Repeatedly, each candidate (low shelf, high shelf, a peak at the largest residual with Q from its
-//!    half-gain width) is initialised from the residual and refined alone; the best one is kept when it reduces
-//!    the weighted RMS error by > 0.15 dB and its gain is ≥ `min_gain_db`; then every band is refined jointly
-//!    (coordinate descent in log-frequency / dB / log-Q with step halving). Stops when the RMS error is below
-//!    `target_rms_db` or no candidate helps.
+//! 3. Repeatedly, each candidate (low shelf, high shelf, peaks at the three largest residual extrema with Q
+//!    from their half-gain widths) is initialised from the residual and refined alone; the best one is kept when
+//!    it reduces the weighted RMS error by > 0.15 dB and its gain is ≥ `min_gain_db`. Stops when the RMS error
+//!    is below `target_rms_db` or no candidate helps; then every band is refined jointly (coordinate descent in
+//!    log-frequency / dB / log-Q with step halving). Joint refinement after every step let early bands grow
+//!    broad and lock in a poor decomposition. The greedy pass runs twice (best-candidate-first and
+//!    shelves-first) and the lower error (+0.03 dB per band) wins.
 
 use crate::util::Biquad;
 
@@ -151,7 +154,10 @@ impl Problem<'_> {
     fn eval(&self, bands: &[Band]) -> (f32, f32, f32) {
         let r = self.resp(bands);
         let ws: f32 = self.w.iter().sum::<f32>().max(1e-9);
-        let gain = self.t.iter().zip(&r).zip(&self.w).map(|((t, r), w)| (t - r) * w).sum::<f32>() / ws;
+        // Broadband gain: median of the residual over the weighted points (robust: an EQ leaves most of the
+        // spectrum alone, so the median is the "flat" level and peaks/shelves stand out from it).
+        let d: Vec<f32> = (0..r.len()).filter(|&i| self.w[i] > 0.0).map(|i| self.t[i] - r[i]).collect();
+        let gain = crate::util::median(&d);
         let mut se = 0.0;
         let mut mx = 0.0f32;
         for i in 0..r.len() {
@@ -263,7 +269,26 @@ pub fn fit(freqs: &[f32], target_db: &[f32], weights: Option<&[f32]>, o: &EqFitO
             }
         }
     }
-    // 2. Greedy shelves / peaks.
+    // 2. Greedy shelves / peaks, two orders (best candidate first / shelves first); keep the better.
+    let a = greedy(&pb, bands.clone(), false);
+    let b = greedy(&pb, bands, true);
+    let score = |v: &[Band]| pb.err(v) + 0.03 * v.len() as f32;
+
+    let bands = if score(&b) < score(&a) { b } else { a };
+    let (g, e, m) = pb.eval(&bands);
+    EqFit {
+        gain_db: g,
+        bands,
+        rms_error_db: e,
+        max_error_db: m,
+        initial_rms_db: initial,
+        fs: o.fs,
+    }
+}
+
+fn greedy(pb: &Problem<'_>, mut bands: Vec<Band>, shelves_first: bool) -> Vec<Band> {
+    let o = pb.o;
+    let mut shelf_phase = shelves_first && o.allow_shelves;
     loop {
         let cur = pb.err(&bands);
         if cur < o.target_rms_db {
@@ -275,15 +300,13 @@ pub fn fit(freqs: &[f32], target_db: &[f32], weights: Option<&[f32]>, o: &EqFitO
         let n_pk = bands.iter().filter(|b| matches!(b, Band::Peak { .. })).count();
         let mut cands: Vec<Band> = Vec::new();
         if o.allow_shelves && !has_ls {
-            cands.push(best_shelf(&pb, &bands, &r, false));
+            cands.push(best_shelf(pb, &bands, &r, false));
         }
         if o.allow_shelves && !has_hs {
-            cands.push(best_shelf(&pb, &bands, &r, true));
+            cands.push(best_shelf(pb, &bands, &r, true));
         }
-        if n_pk < o.max_peaks {
-            if let Some(p) = peak_from_residual(&pb, &r) {
-                cands.push(p);
-            }
+        if n_pk < o.max_peaks && !(shelf_phase && !cands.is_empty()) {
+            cands.extend(peaks_from_residual(pb, &r, 3));
         }
         let mut best: Option<(f32, Vec<Band>)> = None;
         for c in cands {
@@ -299,24 +322,21 @@ pub fn fit(freqs: &[f32], target_db: &[f32], weights: Option<&[f32]>, o: &EqFitO
                 best = Some((e, trial));
             }
         }
+        let min_gain = if shelf_phase { 0.05 } else { 0.15 };
         match best {
-            Some((e, trial)) if e < cur - 0.15 => {
-                bands = trial;
-                let all: Vec<usize> = (0..bands.len()).collect();
-                pb.refine(&mut bands, &all, 80);
-            }
+            Some((e, trial)) if e < cur - min_gain => bands = trial,
+            _ if shelf_phase => shelf_phase = false,
             _ => break,
         }
+        if shelf_phase && bands.iter().filter(|b| matches!(b, Band::LowShelf { .. } | Band::HighShelf { .. })).count() == 2 {
+            shelf_phase = false;
+        }
     }
-    let (g, e, m) = pb.eval(&bands);
-    EqFit {
-        gain_db: g,
-        bands,
-        rms_error_db: e,
-        max_error_db: m,
-        initial_rms_db: initial,
-        fs: o.fs,
-    }
+    // Joint refinement only at the end: refining everything after each step lets the first bands grow broad to
+    // explain features the later bands should take (a local minimum the greedy cannot leave).
+    let all: Vec<usize> = (0..bands.len()).collect();
+    pb.refine(&mut bands, &all, 150);
+    bands
 }
 
 fn best_shelf(pb: &Problem<'_>, bands: &[Band], r: &[f32], high: bool) -> Band {
@@ -354,12 +374,28 @@ fn best_shelf(pb: &Problem<'_>, bands: &[Band], r: &[f32], high: bool) -> Band {
     })
 }
 
-fn peak_from_residual(pb: &Problem<'_>, r: &[f32]) -> Option<Band> {
-    let i = (0..r.len()).filter(|&i| pb.w[i] > 0.0).max_by(|&a, &b| (r[a].abs() * pb.w[a]).total_cmp(&(r[b].abs() * pb.w[b])))?;
-    let g = r[i];
-    if g.abs() < pb.o.min_gain_db * 0.5 {
-        return None;
+/// Peak candidates at the `n` largest local extrema of the weighted residual (≥ 1/2 octave apart), Q from the
+/// half-gain width.
+fn peaks_from_residual(pb: &Problem<'_>, r: &[f32], n: usize) -> Vec<Band> {
+    let mut idx: Vec<usize> = (0..r.len()).filter(|&i| pb.w[i] > 0.0).collect();
+    idx.sort_by(|&a, &b| (r[b].abs() * pb.w[b]).total_cmp(&(r[a].abs() * pb.w[a])));
+    let mut picked: Vec<usize> = Vec::new();
+    for i in idx {
+        if picked.len() >= n {
+            break;
+        }
+        if r[i].abs() < pb.o.min_gain_db * 0.5 {
+            break;
+        }
+        if picked.iter().all(|&j| (pb.f[i] / pb.f[j]).log2().abs() >= 0.5) {
+            picked.push(i);
+        }
     }
+    picked.into_iter().map(|i| peak_at(pb, r, i)).collect()
+}
+
+fn peak_at(pb: &Problem<'_>, r: &[f32], i: usize) -> Band {
+    let g = r[i];
     // Half-gain width.
     let half = g.abs() * 0.5;
     let mut lo = i;
@@ -374,11 +410,11 @@ fn peak_from_residual(pb: &Problem<'_>, r: &[f32]) -> Option<Band> {
     let f_hi = if hi + 1 < r.len() { (pb.f[hi] * pb.f[hi + 1]).sqrt() } else { pb.f[hi] * 1.06 };
     let bw = (f_hi / f_lo).log2().max(0.1);
     let q = (2f32.powf(bw)).sqrt() / (2f32.powf(bw) - 1.0);
-    Some(Band::Peak {
+    Band::Peak {
         freq: pb.f[i],
         gain_db: g,
         q: q.clamp(pb.o.q_min, pb.o.q_max),
-    })
+    }
 }
 
 #[cfg(test)]
