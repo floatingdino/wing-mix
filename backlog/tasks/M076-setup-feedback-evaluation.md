@@ -2,7 +2,7 @@
 id: M076
 title: Evaluate fine stems + setup feedback on the real fixtures
 stage: S4
-status: todo
+status: blocked
 owner: -
 depends: [M074]
 branch: -
@@ -22,3 +22,4 @@ material). If weights are not installed, set `blocked` with the exact install co
 - Report per song in the milestone doc; threshold changes committed with tests; `make check-full` green.
 
 ## Log
+- 2026-12-21 coordinator: blocked on the user approving the fine-cascade download (~1.34 GB weights + ~1 GB packages): `tools/stems/install.sh --profile fine --approved`.
