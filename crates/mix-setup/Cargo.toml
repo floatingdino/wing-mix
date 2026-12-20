@@ -1,0 +1,18 @@
+[package]
+name = "mix-setup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+realfft = { workspace = true }
+
+[dev-dependencies]
+criterion = { workspace = true }
+# Ground truth only: render known EQ / compressor settings through the real WING blocks.
+wing-blocks = { workspace = true }
+
+[[bench]]
+name = "setup"
+harness = false
