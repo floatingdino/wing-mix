@@ -2,7 +2,7 @@
 id: M073
 title: Per-instrument setup analysis (drum tuning, strip inference, drive, reverb/delay)
 stage: S4
-status: in_progress
+status: review
 owner: agent-M073
 depends: []
 branch: task/M073
@@ -47,3 +47,40 @@ synthetic signals with known ground truth (render through wing-blocks/wing-dsp w
   wing-blocks/wing-dsp dev-deps for ground truth). No reusable EQ-curve fit exists in mix-engine (the planner
   generates candidate moves, and mix-analysis cannot depend on mix-engine), so a small greedy+coordinate-descent
   RBJ fit lives in mix-setup. API takes plain buffers + sample rate + own `Instrument` enum (`Instrument::from_role`).
+- 2026-12-20 agent-M073: done, status review.
+  Files: new crate `crates/mix-setup` (src/{lib,util,onsets,notes,drums,tone,eqfit,gain,dynamics,drive,space,tempo,
+  synth}.rs, tests/wing_ground_truth.rs, benches/setup.rs); workspace Cargo.toml (member + dev opt-level 2).
+  Deps: realfft only; wing-blocks + criterion are dev-deps. No mix-core/mix-stems dependency (M072 untouched).
+  API: `mix_setup::analyse(channels: &[&[f32]], fs, Instrument, &SetupOptions) -> SetupReport` (gain, dynamics,
+  tone, drum?, drive?, reverb?, delay?, tempo?), `Instrument::from_role(&str)`; every measurement is also callable
+  alone (`onsets::detect`, `drums::analyse`/`tom_intervals`, `tone::{ltas_db, compare, prior}`, `eqfit::fit`,
+  `gain::analyse`, `dynamics::{compression, gate_evidence}`, `drive::analyse`, `space::{reverb, delay,
+  remove_delay}`, `tempo::{estimate, note_value}`, `notes::note_of`). `SetupOptions { tempo_bpm, bleed_db (M072
+  bleed → confidence), gain_target (-18 avg / -6 peak), tone_target }`. Every report carries `confidence` 0..1.
+  Accuracy vs acceptance (synthetic ground truth, all in `make check`):
+  - kick 48/62 Hz, toms 98/147/220 Hz: 0.06-0.19 % error (target ±3 %); snare 190 Hz + ring T60 within 20 %;
+    kick glide detected (> 100 c), flat kick < 60 c.
+  - WING channel STD EQ (low shelf, 4 PEQ, high shelf) rendered through wing-blocks, recovered from LTAS: worst
+    0.99 dB over 30 Hz-16 kHz (target ±1.5); WING low cut 120 Hz/24 dB: worst 0.23 dB, fitted LowCut 119 Hz.
+  - WING COMP (thr -30, att 10 ms, rel 120 ms) on snare hits spanning 24 dB: dry score 0.00, ratio 3 → 1.0
+    (gr proxy 8.4 dB), ratio 8 → gr proxy 11.7 dB (ranked correctly).
+  - RT60 0.6/1.2/2.0 s: 0.600/1.198/1.997 s (target ±15 %); octave bands within 20 %; pre-delay 30 ms → 30 ms;
+    D/R 3 dB → 3.06-3.08 dB; decorrelated tail correlation < 0.3; frequency-dependent decay resolved.
+  - Delay 375/250/600 ms: exact to < 0.1 ms (target ±2 ms); feedback 0.5/0.3/0.7 → 0.486/0.299/0.663 (target
+    ±0.1); first-repeat level within 0.5 dB; LP'd repeats read < -6 dB HF; no false delay on dry tracks; 1/8D at 120.
+  - Drive: clean pluck riff → Clean (0.04); tanh g=2 0.14, g=6 0.34 (edge), g=30 0.90 (HighGain), monotonic.
+    Delay is removed (`space::remove_delay`) before drive analysis: echoes otherwise read as drive.
+  - Gate: hard-gated toms detected (truncation 150 ms ± 20), natural decays not; floor -70 dBFS within 4 dB.
+  - Tempo 96/120/140 BPM within 1.5 %; true peak of an fs/4 45° sine within 0.2 dB.
+  Benches (release, 10 s at 48 kHz): drums 16 ms, EQ fit 43 ms, LTAS 1.7 ms, drive 16 ms, reverb (stereo) 24 ms,
+  delay 36 ms, full `analyse` on a guitar 113 ms.
+  How to test: `cargo test -p mix-setup` (33 tests, < 1 s in dev after build), `cargo bench -p mix-setup --bench
+  setup`, `make check` (green, 3:44 incl. build).
+  Proposed follow-ups: (1) M074: build tone targets from reference stems (`tone::ltas_db` of the stem) instead of
+  the coarse `tone::prior`; feed M072 bleed estimates into `SetupOptions::bleed_db`. (2) Drive thresholds are
+  calibrated on tanh-driven additive plucks; validate/recalibrate on real DI vs amp stems (and polyphonic chords,
+  where harmonic slope is weaker). (3) Compression proxy needs velocity variation; a constant-velocity performance
+  reads as uncompressed (confidence scales with the level spread). (4) The EQ fit can trade a broadband gain for
+  wide cuts (curve within 1 dB, different decomposition); if M074 needs "boost vs cut" fidelity, add a
+  cut-preferring cost. (5) Reverb on dense material without isolated hits returns None; a blind-RT estimator
+  (decay-rate distribution) would cover pads/vocals.
