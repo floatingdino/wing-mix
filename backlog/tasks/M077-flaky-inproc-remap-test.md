@@ -2,7 +2,7 @@
 id: M077
 title: Flaky mix-wing inproc test (params remap race on Linux CI)
 stage: S4
-status: in_progress
+status: review
 owner: agent-M077
 depends: []
 branch: task/M077
@@ -22,3 +22,4 @@ that see ParamsRemapped must observe the new params. Make the test deterministic
 
 ## Log
 - 2026-12-20 root cause: mirror store's change hook (client.rs) fires inside wing-model `store_raw`, before `activate_model` re-points slot descriptors at the new model. The dispatcher emitted ParamsRemapped on that hook message while the reader thread was still mid-apply, so `params()` could still show the old layout (CI left==right = COMP layout). Fix: surface.rs dispatch takes (and releases) the client apply lock (`write_guard`, held by the reader across the whole apply) before emitting ParamsRemapped. Added stress test `params_remapped_is_emitted_after_the_params_follow_the_model` (40 toggles). Could not reproduce the original flake locally (400 runs under load); 200 loops of console_side+new test pass. Next: make check, push, CI.
+- 2026-12-20 review: files: crates/mix-wing/src/surface.rs, crates/mix-wing/tests/inproc.rs. Test: cargo test -p mix-wing --test inproc. make check green; 200 loops (console_side + new test) 0 failures; branch CI run 50632343743 green on linux and macos.
