@@ -1,0 +1,688 @@
+//! Setup feedback in the daemon (M075): turns the strip taps' audio into [`ChannelCapture`]s, runs
+//! [`mix_engine::setup::report`] against the reference's stems and keeps the user's dismissals.
+//!
+//! The pieces are free functions so that the daemon (live strip taps, `setup_compute`) and `wing-mix-cli
+//! setup-report` (offline multitrack) share one path:
+//!
+//! 1. [`measure`]: per strip, mix-sources picks the role (name + descriptor of the audio) and
+//!    [`mix_engine::setup::capture`] measures it. This is the heavy step; the daemon runs it on a job thread.
+//! 2. [`assemble`]: console state + remit + the reference's `StemTargets` → [`SetupReport`] (fast, engine thread).
+//! 3. [`report_json`]: the wire form (`setup_get`), with the report's items marked dismissed/applied.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use mix_core::ids::StripId;
+use mix_core::StemTargets;
+use mix_engine::control::remit_context;
+use mix_engine::plan::{ConsoleState, Remit};
+use mix_engine::setup::{
+    capture, report, CaptureTap, ChannelCapture, SetupConfig, SetupInput, SetupReport,
+};
+use mix_knowledge::KnowledgeBase;
+use mix_sim::{Multitrack, SimConfig, SimSurface, Track};
+use mix_sources::{Descriptor, Identifier, StripInput};
+use mix_stems::{installed_info, Profile, SidecarCommand, StemConfig};
+use mix_surface::remit::{Policy, RemitSession};
+use mix_surface::{Role, Surface};
+use serde_json::{json, Value};
+
+use crate::status::atomic_write;
+
+/// Default length of a live capture (s of strip-tap audio kept for the measurement).
+pub const DEFAULT_CAPTURE_S: f64 = 8.0;
+/// Shortest capture worth measuring (s).
+pub const MIN_CAPTURE_S: f64 = 2.0;
+/// A strip whose capture peaks below this is treated as silent (not measured).
+const SILENT_PEAK: f32 = 1.0e-4; // -80 dBFS
+/// Persisted dismissals.
+pub const DISMISSED_FILE: &str = "setup-dismissed.json";
+/// The install command the GUI/CLI point at for the fine profile.
+pub const FINE_INSTALL: &str = "tools/stems/install.sh --profile fine --approved";
+
+/// Test hook: when set to the `tools/stems` directory, stems run through the stdlib mock sidecar
+/// (`WINGMIX_STEMS_BACKEND=mock`, the fine cascade, no weights) instead of the installed uv sidecar.
+pub const MOCK_ENV: &str = "WINGMIX_STEMS_MOCK_DIR";
+/// With [`MOCK_ENV`]: `coarse` runs the 4-stem mock (fast), anything else the fine cascade.
+pub const MOCK_PROFILE_ENV: &str = "WINGMIX_STEMS_MOCK_PROFILE";
+
+/// The stem separation config for `state_dir`: the installed sidecar (fine or coarse per the install marker), or
+/// the mock sidecar when [`MOCK_ENV`] is set. `Err(reason)`: not installed.
+pub fn stem_config(state_dir: &Path) -> Result<StemConfig, String> {
+    if let Some(dir) = std::env::var_os(MOCK_ENV) {
+        let cmd = SidecarCommand::custom("python3", vec!["-m".into(), "wingmix_stems".into()])
+            .with_cwd(PathBuf::from(dir))
+            .with_env("WINGMIX_STEMS_BACKEND", "mock");
+        let cache = state_dir.join("stems-cache");
+        let mut c = if std::env::var(MOCK_PROFILE_ENV).is_ok_and(|v| v == "coarse") {
+            StemConfig::coarse(cmd, cache, "htdemucs", "mock-1")
+        } else {
+            StemConfig::fine(cmd, cache, "fine")?
+        };
+        c.version = "mock-1".into();
+        c.timeout = Some(std::time::Duration::from_secs(120));
+        return Ok(c);
+    }
+    StemConfig::from_state_dir(state_dir)
+}
+
+/// What stem separation the machine offers (`setup_get.stems`, `status.setup.stems`).
+pub fn stems_info(state_dir: &Path) -> Value {
+    if std::env::var_os(MOCK_ENV).is_some() {
+        let fine = std::env::var(MOCK_PROFILE_ENV).map_or(true, |v| v != "coarse");
+        return json!({"installed": true, "profile": if fine { "fine" } else { "coarse" }, "fine": fine,
+            "model": "mock", "mock": true, "install": FINE_INSTALL});
+    }
+    match installed_info(state_dir) {
+        Some(i) => {
+            let fine = i.profile == Profile::Fine;
+            json!({
+                "installed": true,
+                "profile": if fine { "fine" } else { "coarse" },
+                "fine": fine,
+                "model": i.model,
+                "install": FINE_INSTALL,
+                "hint": (!fine).then_some(
+                    "Only the coarse 4-stem profile is installed: drums are not split into kick/snare/toms/cymbals, \
+                     vocals not into lead/backing. Install the fine profile (about 1.3 GB, see docs/research/stems-fine.md)."),
+            })
+        }
+        None => json!({
+            "installed": false,
+            "profile": null,
+            "fine": false,
+            "install": FINE_INSTALL,
+            "hint": "No stem separation is installed, so a reference cannot be split into instruments. Install the fine \
+                     profile with `tools/stems/install.sh --profile fine --approved` (downloads about 1.3 GB of weights, \
+                     see docs/research/stems-fine.md); setup feedback is limited to gain staging until then.",
+        }),
+    }
+}
+
+/// The reference's stem tree for the GUI: every stem the separation kept (coarse and fine) with its parent, quality
+/// and whether setup measurements exist for it; plus failed cascade passes.
+pub fn stem_tree(t: &StemTargets) -> Value {
+    use mix_core::StemKind;
+    let mut stems = Vec::new();
+    for k in StemKind::ALL {
+        let coarse = t.stems.contains_key(&k);
+        let fine = t.fine.contains_key(&k);
+        if !coarse && !fine {
+            continue;
+        }
+        let q = t.quality.get(&k);
+        stems.push(json!({
+            "stem": format!("{k:?}"),
+            "path": k.path(),
+            "parent": k.parent().filter(|_| fine).map(|p| format!("{p:?}")),
+            "fine": fine,
+            "confidence": t.confidence(k),
+            "bleed_db": q.map(|q| q.bleed_db),
+            "measured": t.setup.contains_key(&k),
+        }));
+    }
+    json!({
+        "model": t.model,
+        "depth": if t.fine.is_empty() { "coarse" } else { "fine" },
+        "stems": stems,
+        "failed": t.failed,
+    })
+}
+
+/// Role (mix-sources id, e.g. `kick`) of a strip from its name and, when there is audio, its descriptor.
+pub fn classify_role(
+    kb: &'static KnowledgeBase,
+    name: &str,
+    audio: Option<(&[f32], u32)>,
+) -> Option<String> {
+    let mut input = StripInput::named(name);
+    if let Some((a, sr)) = audio {
+        if let Ok(d) = Descriptor::from_mono(a, sr) {
+            input = input.with_descriptor(d);
+        }
+    }
+    Identifier::new(kb)
+        .classify(&input)
+        .source()
+        .map(|s| s.id().to_string())
+}
+
+/// Measure strips' audio. `audio`: (strip, mono samples); `names`: strip → name. Silent strips are skipped (and
+/// said so in the notes). `progress` gets 0..1.
+pub fn measure(
+    kb: &'static KnowledgeBase,
+    audio: &[(StripId, Vec<f32>)],
+    names: &BTreeMap<StripId, String>,
+    sample_rate: u32,
+    tap: CaptureTap,
+    tempo_bpm: Option<f32>,
+    mut progress: impl FnMut(f64),
+) -> (Vec<ChannelCapture>, Vec<String>) {
+    let mut out = Vec::new();
+    let mut notes = Vec::new();
+    let n = audio.len().max(1) as f64;
+    for (i, (id, a)) in audio.iter().enumerate() {
+        progress(i as f64 / n);
+        let name = names.get(id).cloned().unwrap_or_else(|| id.to_string());
+        let peak = a.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        if (a.len() as f64) < MIN_CAPTURE_S * sample_rate as f64 {
+            notes.push(format!(
+                "{name}: only {:.1} s captured, skipped",
+                a.len() as f64 / sample_rate as f64
+            ));
+            continue;
+        }
+        if peak < SILENT_PEAK {
+            notes.push(format!("{name}: silent during the capture, skipped"));
+            continue;
+        }
+        let role = classify_role(kb, &name, Some((a, sample_rate)));
+        let summary = capture(
+            &[a.as_slice()],
+            sample_rate as f32,
+            role.as_deref().unwrap_or(&name),
+            tempo_bpm,
+        );
+        out.push(ChannelCapture {
+            strip: id.clone(),
+            name,
+            source: role,
+            tap,
+            summary,
+            wet: None,
+            section: None,
+        });
+    }
+    progress(1.0);
+    (out, notes)
+}
+
+/// Console + remit + reference stems → the report. `roles`: the confirmed roles of the console (remit context).
+pub fn assemble(
+    kb: &'static KnowledgeBase,
+    reference: Option<&StemTargets>,
+    channels: &[ChannelCapture],
+    surface: &dyn Surface,
+    policy: &Policy,
+    roles: &BTreeMap<StripId, Role>,
+    cfg: &SetupConfig,
+) -> Result<SetupReport, String> {
+    let state = ConsoleState::capture(surface).map_err(|e| format!("console state: {e}"))?;
+    let ctx = remit_context(policy, surface, roles).map_err(|e| format!("remit: {e}"))?;
+    let session = RemitSession::default();
+    Ok(report(
+        &SetupInput {
+            reference,
+            channels,
+            state: &state,
+            remit: Remit {
+                policy,
+                ctx: &ctx,
+                session: &session,
+            },
+        },
+        kb,
+        cfg,
+    ))
+}
+
+/// The planner moves for the chosen items, split within the safety per-move gain limits (the form the gate takes).
+pub fn apply_moves(
+    report: &SetupReport,
+    ids: &[&str],
+    surface: &dyn Surface,
+    policy: &Policy,
+    roles: &BTreeMap<StripId, Role>,
+) -> Result<Vec<mix_engine::plan::PlannedMove>, String> {
+    let state = ConsoleState::capture(surface).map_err(|e| format!("console state: {e}"))?;
+    let ctx = remit_context(policy, surface, roles).map_err(|e| format!("remit: {e}"))?;
+    let session = RemitSession::default();
+    let remit = Remit {
+        policy,
+        ctx: &ctx,
+        session: &session,
+    };
+    Ok(report.moves_within_limits(
+        Some(ids),
+        &state,
+        &remit,
+        &mix_actuator::SafetyConfig::default(),
+    ))
+}
+
+/// One computed report plus what the user did with it.
+#[derive(Clone, Debug)]
+pub struct Computed {
+    pub report: SetupReport,
+    pub computed_unix: f64,
+    /// Reference label the report compares with.
+    pub reference: Option<String>,
+    /// Strips measured, with their roles.
+    pub measured: Vec<(StripId, Option<String>)>,
+    /// Notes from the capture (skipped strips).
+    pub notes: Vec<String>,
+    /// Ids queued through `setup_apply` since this report was computed.
+    pub applied: BTreeSet<String>,
+}
+
+/// The wire form of a report: the engine's report, `counts`, and per-item `dismissed` / `applied` flags.
+pub fn report_json(c: &Computed, dismissed: &BTreeSet<String>) -> Value {
+    let mut rep = serde_json::to_value(&c.report).unwrap_or(Value::Null);
+    let mark = |items: &mut Value| {
+        if let Some(a) = items.as_array_mut() {
+            for it in a {
+                let id = it["id"].as_str().unwrap_or_default().to_string();
+                it["dismissed"] = json!(dismissed.contains(&id));
+                it["applied"] = json!(c.applied.contains(&id));
+            }
+        }
+    };
+    for sec in ["channels", "fx"] {
+        if let Some(list) = rep[sec].as_array_mut() {
+            for e in list {
+                mark(&mut e["items"]);
+            }
+        }
+    }
+    let mut notes = c.report.notes.clone();
+    notes.extend(c.notes.iter().cloned());
+    rep["notes"] = json!(notes);
+    rep["counts"] = counts(&c.report, dismissed);
+    rep["computed_unix"] = json!(c.computed_unix);
+    rep["reference"] = json!(c.reference);
+    rep["measured"] = json!(c
+        .measured
+        .iter()
+        .map(|(s, r)| json!({"strip": s, "role": r}))
+        .collect::<Vec<_>>());
+    rep
+}
+
+/// `{items, actuatable, advisory, dismissed, channels}` (undismissed items are `open`).
+pub fn counts(r: &SetupReport, dismissed: &BTreeSet<String>) -> Value {
+    let items: Vec<_> = r.items().collect();
+    let open: Vec<_> = items
+        .iter()
+        .filter(|i| !dismissed.contains(&i.id))
+        .collect();
+    json!({
+        "items": items.len(),
+        "open": open.len(),
+        "actuatable": open.iter().filter(|i| i.actuation.is_actuatable()).count(),
+        "advisory": open.iter().filter(|i| !i.actuation.is_actuatable()).count(),
+        "dismissed": items.len() - open.len(),
+        "channels": r.channels.len(),
+        "fx": r.fx.len(),
+    })
+}
+
+/// Dismissed item ids per console + scene (`<state>/setup-dismissed.json`).
+#[derive(Debug, Default)]
+pub struct DismissStore {
+    path: Option<PathBuf>,
+    map: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl DismissStore {
+    pub fn load(state_dir: &Path) -> Self {
+        let path = state_dir.join(DISMISSED_FILE);
+        let map = std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        DismissStore {
+            path: Some(path),
+            map,
+        }
+    }
+
+    pub fn get(&self, key: &str) -> BTreeSet<String> {
+        self.map.get(key).cloned().unwrap_or_default()
+    }
+
+    pub fn set(&mut self, key: &str, id: &str, dismissed: bool) {
+        let e = self.map.entry(key.to_string()).or_default();
+        if dismissed {
+            e.insert(id.to_string());
+        } else {
+            e.remove(id);
+        }
+        if let (Some(p), Ok(s)) = (&self.path, serde_json::to_vec_pretty(&self.map)) {
+            let _ = atomic_write(p, &s);
+        }
+    }
+
+    pub fn clear(&mut self, key: &str) {
+        self.map.remove(key);
+        if let (Some(p), Ok(s)) = (&self.path, serde_json::to_vec_pretty(&self.map)) {
+            let _ = atomic_write(p, &s);
+        }
+    }
+}
+
+// -------------------------------------------------------------------------------------------------------------
+// Offline (multitrack recording) path for the CLI
+
+/// Load a multitrack recording: a directory of WAV files (one strip per file, mono or stereo = mono mix; names are
+/// the file stems; files sorted by name) or one multichannel WAV (`CH n`).
+pub fn load_multitrack(path: &Path) -> Result<(Multitrack, Vec<String>), String> {
+    let read = |p: &Path| mix_capture::wav::read(p).map_err(|e| format!("{}: {e}", p.display()));
+    let mut tracks: Vec<Track> = Vec::new();
+    let mut names = Vec::new();
+    let mut sr = 0u32;
+    if path.is_dir() {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(path)
+            .map_err(|e| format!("{}: {e}", path.display()))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("wav")))
+            .collect();
+        files.sort();
+        for f in files {
+            let w = read(&f)?;
+            if sr != 0 && w.sample_rate != sr {
+                return Err(format!(
+                    "{}: {} Hz, the others are {sr} Hz",
+                    f.display(),
+                    w.sample_rate
+                ));
+            }
+            sr = w.sample_rate;
+            let ch = w.channels.max(1);
+            let audio: Vec<f32> = w
+                .samples
+                .chunks_exact(ch)
+                .map(|f| f.iter().sum::<f32>() / ch as f32)
+                .collect();
+            let n = tracks.len() as u8 + 1;
+            tracks.push(Track {
+                name: format!("CH {n}"),
+                channel: n,
+                usb: n,
+                audio,
+            });
+            names.push(
+                f.file_stem()
+                    .map_or_else(|| format!("CH {n}"), |s| s.to_string_lossy().into_owned()),
+            );
+        }
+    } else {
+        let w = read(path)?;
+        sr = w.sample_rate;
+        for c in 0..w.channels {
+            let n = c as u8 + 1;
+            tracks.push(Track {
+                name: format!("CH {n}"),
+                channel: n,
+                usb: n,
+                audio: w
+                    .samples
+                    .iter()
+                    .skip(c)
+                    .step_by(w.channels)
+                    .copied()
+                    .collect(),
+            });
+            names.push(format!("CH {n}"));
+        }
+    }
+    if tracks.is_empty() {
+        return Err(format!("{}: no WAV tracks found", path.display()));
+    }
+    if tracks.len() > 40 {
+        return Err(format!(
+            "{}: {} tracks (at most 40)",
+            path.display(),
+            tracks.len()
+        ));
+    }
+    Ok((
+        Multitrack {
+            sample_rate: sr,
+            tracks,
+        },
+        names,
+    ))
+}
+
+/// A sim console with the multitrack's channel names and `scene` (`factory`, `reference`, `degraded` or a `.snap`
+/// path) as the console state the report reads.
+pub fn sim_console(
+    mt: &Multitrack,
+    names: &[String],
+    scene: Option<&str>,
+) -> Result<Arc<SimSurface>, String> {
+    let snap = match scene {
+        Some(p) if p.ends_with(".snap") => {
+            Some(std::fs::read_to_string(p).map_err(|e| format!("{p}: {e}"))?)
+        }
+        _ => None,
+    };
+    let sim = SimSurface::new(SimConfig {
+        channels: mt.tracks.len() as u8,
+        sample_rate: mt.sample_rate,
+        scene: snap,
+        ..SimConfig::default()
+    })?;
+    for (i, n) in names.iter().enumerate() {
+        sim.set_wing(&format!("ch/{}/name", i + 1), n)?;
+    }
+    match scene {
+        None | Some("factory") => {}
+        Some(p) if p.ends_with(".snap") => {}
+        Some("reference") => mix_sim::scenes::apply(&sim, &mix_sim::scenes::reference_scene())
+            .map_err(|e| format!("scene: {e}"))?,
+        Some("degraded") => mix_sim::scenes::apply(&sim, &mix_sim::scenes::degraded_scene())
+            .map_err(|e| format!("scene: {e}"))?,
+        Some(o) => {
+            return Err(format!(
+                "unknown scene `{o}` (factory, reference, degraded or a .snap path)"
+            ))
+        }
+    }
+    Ok(Arc::new(sim))
+}
+
+/// Offline report: the multitrack recording (pre-processing audio, [`CaptureTap::Input`]) against a reference's
+/// stems, with the console state of `scene`. `last_s` limits the analysis to the loudest-looking tail (the whole
+/// recording when `None`).
+pub fn offline_report(
+    kb: &'static KnowledgeBase,
+    reference: Option<&StemTargets>,
+    multitrack: &Path,
+    scene: Option<&str>,
+    scrutiny: f32,
+    mut progress: impl FnMut(f64),
+) -> Result<(SetupReport, Computed), String> {
+    let (mt, names) = load_multitrack(multitrack)?;
+    let sim = sim_console(&mt, &names, scene)?;
+    let surface: Arc<dyn Surface> = sim;
+    let strip_names: BTreeMap<StripId, String> = names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (StripId::new("input", i as u32 + 1), n.clone()))
+        .collect();
+    let audio: Vec<(StripId, Vec<f32>)> = mt
+        .tracks
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (StripId::new("input", i as u32 + 1), t.audio.clone()))
+        .collect();
+    let (chans, notes) = measure(
+        kb,
+        &audio,
+        &strip_names,
+        mt.sample_rate,
+        CaptureTap::Input,
+        None,
+        &mut progress,
+    );
+    let policy = crate::daemon::default_policy_for("sim")?;
+    let cfg = SetupConfig {
+        scrutiny,
+        ..Default::default()
+    };
+    let rep = assemble(
+        kb,
+        reference,
+        &chans,
+        &*surface,
+        &policy,
+        &BTreeMap::new(),
+        &cfg,
+    )?;
+    let computed = Computed {
+        report: rep.clone(),
+        computed_unix: crate::status::unix_now(),
+        reference: None,
+        measured: chans
+            .iter()
+            .map(|c| (c.strip.clone(), c.source.clone()))
+            .collect(),
+        notes,
+        applied: BTreeSet::new(),
+    };
+    Ok((rep, computed))
+}
+
+/// Markdown rendering of a report (`wing-mix-cli setup-report --format md`).
+pub fn markdown(c: &Computed, reference: &str) -> String {
+    use mix_engine::setup::{Actuation, ReferenceDepth};
+    let r = &c.report;
+    let mut s = String::new();
+    let depth = match r.depth {
+        ReferenceDepth::Fine => "fine stems (kick / snare / toms / hi-hat / cymbals, lead / backing vocals, guitar, piano, other)",
+        ReferenceDepth::Coarse => "coarse stems (drums / bass / vocals / other)",
+        ReferenceDepth::None => "no stems (gain staging only)",
+    };
+    s.push_str(&format!(
+        "# Setup feedback\n\nReference: {reference}\n\nSeparation depth: {depth}\n\n"
+    ));
+    let item = |s: &mut String, i: &mix_engine::setup::AdviceItem| {
+        let how = match &i.actuation {
+            Actuation::Actuatable {
+                needs_confirmation,
+                limited,
+                ..
+            } => {
+                let mut h = "can be applied".to_string();
+                if !needs_confirmation.is_empty() {
+                    h.push_str(", needs confirmation");
+                }
+                if let Some(l) = limited {
+                    h.push_str(&format!(", limited: {l}"));
+                }
+                h
+            }
+            Actuation::Advisory { reason } => format!("advisory: {reason}"),
+        };
+        s.push_str(&format!(
+            "- **{}** ({:.0}% confident, {how})\n",
+            i.title,
+            i.confidence * 100.0
+        ));
+        if !i.detail.is_empty() {
+            s.push_str(&format!("  - {}\n", i.detail));
+        }
+        for e in &i.evidence {
+            let f = |v: Option<f64>| v.map_or("-".to_string(), |v| format!("{v:.1}"));
+            s.push_str(&format!(
+                "  - {}: reference {}, yours {} {}\n",
+                e.what,
+                e.text.clone().unwrap_or_else(|| f(e.reference)),
+                f(e.yours),
+                e.unit
+            ));
+        }
+    };
+    for ch in &r.channels {
+        let stem = ch
+            .stem
+            .as_ref()
+            .map_or("no matching stem".to_string(), |m| {
+                format!(
+                    "{:?}{}, stem confidence {:.0}%",
+                    m.stem,
+                    if m.fine { "" } else { " (coarse parent)" },
+                    m.stem_confidence * 100.0
+                )
+            });
+        s.push_str(&format!(
+            "## {} ({}) - {}\n\n",
+            ch.name,
+            ch.source.as_deref().unwrap_or("unclassified"),
+            stem
+        ));
+        for n in &ch.notes {
+            s.push_str(&format!("_{n}_\n\n"));
+        }
+        if ch.items.is_empty() {
+            s.push_str("Nothing to change.\n\n");
+        }
+        for i in &ch.items {
+            item(&mut s, i);
+        }
+        s.push('\n');
+    }
+    if !r.fx.is_empty() {
+        s.push_str("## FX\n\n");
+        for f in &r.fx {
+            s.push_str(&format!("### {} ({}, {:?})\n\n", f.slot, f.model, f.kind));
+            for i in &f.items {
+                item(&mut s, i);
+            }
+            s.push('\n');
+        }
+    }
+    let mut notes = r.notes.clone();
+    notes.extend(c.notes.iter().cloned());
+    if !notes.is_empty() {
+        s.push_str("## Notes\n\n");
+        for n in notes {
+            s.push_str(&format!("- {n}\n"));
+        }
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dismissals_persist_per_console_key() {
+        let d = std::env::temp_dir().join(format!("mixd-setup-dismiss-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let mut s = DismissStore::load(&d);
+        s.set("sim|default", "setup:input.1:lowcut", true);
+        s.set("sim|default", "setup:input.2:eq:lowmid", true);
+        s.set("sim|default", "setup:input.2:eq:lowmid", false);
+        let s2 = DismissStore::load(&d);
+        assert_eq!(
+            s2.get("sim|default"),
+            BTreeSet::from(["setup:input.1:lowcut".to_string()])
+        );
+        assert!(s2.get("other").is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn stems_info_says_how_to_install() {
+        let d = std::env::temp_dir().join(format!("mixd-setup-stems-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("stems")).unwrap();
+        let none = stems_info(&d);
+        assert_eq!(none["installed"], false);
+        assert!(none["hint"].as_str().unwrap().contains("--profile fine"));
+        std::fs::write(d.join("stems/installed.json"), r#"{"model":"htdemucs"}"#).unwrap();
+        let coarse = stems_info(&d);
+        assert_eq!(coarse["profile"], "coarse");
+        assert_eq!(coarse["fine"], false);
+        std::fs::write(
+            d.join("stems/installed.json"),
+            r#"{"profile":"fine","model":"fine","cascade":"fine"}"#,
+        )
+        .unwrap();
+        assert_eq!(stems_info(&d)["fine"], true);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

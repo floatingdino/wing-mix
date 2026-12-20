@@ -33,11 +33,51 @@ const FEED_S: f64 = 0.1;
 const LIVE_S: f64 = 0.5;
 /// Solo audio needed before the probe answers (s).
 const SOLO_MIN_S: f64 = 0.3;
+/// Longest setup capture kept per strip (s): 30 s of mono f32 at 48 kHz is 5.8 MB per strip tap.
+pub const MAX_CAPTURE_S: f64 = 30.0;
+
+/// Fixed-size ring of mono audio (M075): the last `cap` samples of a strip tap, kept only while a setup capture is
+/// armed. Pre-allocated by [`Meters::arm_capture`]; the analysis thread only writes into it.
+struct AudioRing {
+    buf: Vec<f32>,
+    pos: usize,
+    filled: usize,
+}
+
+impl AudioRing {
+    fn new(cap: usize) -> Self {
+        AudioRing {
+            buf: vec![0.0; cap.max(1)],
+            pos: 0,
+            filled: 0,
+        }
+    }
+
+    fn push(&mut self, x: f32) {
+        self.buf[self.pos] = x;
+        self.pos += 1;
+        if self.pos == self.buf.len() {
+            self.pos = 0;
+        }
+        if self.filled < self.buf.len() {
+            self.filled += 1;
+        }
+    }
+
+    /// Oldest to newest.
+    fn to_vec(&self) -> Vec<f32> {
+        let n = self.filled;
+        let cap = self.buf.len();
+        let start = (self.pos + cap - n) % cap;
+        (0..n).map(|i| self.buf[(start + i) % cap]).collect()
+    }
+}
 
 struct TapAn {
     offsets: Vec<usize>,
     an: StreamingAnalyser,
     scratch: Vec<f32>,
+    rec: Option<AudioRing>,
 }
 
 impl TapAn {
@@ -48,6 +88,7 @@ impl TapAn {
             scratch: Vec::with_capacity(CHUNK * offsets.len()),
             offsets,
             an,
+            rec: None,
         })
     }
 
@@ -55,6 +96,12 @@ impl TapAn {
         self.scratch.clear();
         for f in frames.chunks_exact(ch) {
             self.scratch.extend(self.offsets.iter().map(|&o| f[o]));
+        }
+        if let Some(r) = &mut self.rec {
+            let n = self.offsets.len();
+            for f in self.scratch.chunks_exact(n) {
+                r.push(f.iter().sum::<f32>() / n as f32);
+            }
         }
         self.an.push(&self.scratch);
     }
@@ -144,6 +191,38 @@ impl Meters {
 
     pub fn strip_ids(&self) -> Vec<StripId> {
         self.strips.iter().map(|(s, _)| s.clone()).collect()
+    }
+
+    /// M075: start keeping the last `secs` of every strip tap (mono) for setup feedback. Bounded: `secs` is
+    /// clamped to [`MAX_CAPTURE_S`], one `f32` ring per strip tap; [`Meters::disarm_capture`] frees them.
+    pub fn arm_capture(&mut self, secs: f64) {
+        let cap = (secs.clamp(1.0, MAX_CAPTURE_S) * self.sample_rate as f64) as usize;
+        for (_, a) in &mut self.strips {
+            a.rec = Some(AudioRing::new(cap));
+        }
+    }
+
+    pub fn disarm_capture(&mut self) {
+        for (_, a) in &mut self.strips {
+            a.rec = None;
+        }
+    }
+
+    /// Seconds captured so far by the least-filled strip ring (`None`: not armed or no strip taps).
+    pub fn capture_filled_s(&self) -> Option<f64> {
+        let sr = self.sample_rate as f64;
+        self.strips
+            .iter()
+            .filter_map(|(_, a)| a.rec.as_ref().map(|r| r.filled as f64 / sr))
+            .reduce(f64::min)
+    }
+
+    /// The captured audio of every strip tap (oldest first, mono).
+    pub fn take_capture(&self) -> Vec<(StripId, Vec<f32>)> {
+        self.strips
+            .iter()
+            .filter_map(|(id, a)| a.rec.as_ref().map(|r| (id.clone(), r.to_vec())))
+            .collect()
     }
 
     fn push(&mut self, frames: &[f32], solo_now: Option<&[SoloTarget]>) {
@@ -385,5 +464,23 @@ mod tests {
         meter.restart();
         assert_eq!(meter.window_s(), 0.0);
         assert!(meter.solo_probe().is_none());
+    }
+}
+
+#[cfg(test)]
+mod ring_tests {
+    use super::*;
+
+    #[test]
+    fn ring_keeps_the_newest_samples_in_order() {
+        let mut r = AudioRing::new(4);
+        for i in 0..3 {
+            r.push(i as f32);
+        }
+        assert_eq!(r.to_vec(), vec![0.0, 1.0, 2.0]);
+        for i in 3..7 {
+            r.push(i as f32);
+        }
+        assert_eq!(r.to_vec(), vec![3.0, 4.0, 5.0, 6.0]);
     }
 }

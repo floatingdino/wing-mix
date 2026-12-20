@@ -115,6 +115,10 @@ reference measurements live in `StemTargets.setup`, computed and cached by mix-s
 and per-FX-slot items with stable ids: drum tuning/damping, trim, low cut, EQ, compressor, gate, drive, reverb and
 delay. Instrument/amp/patch changes are advisory; console changes are remit-checked like planner moves and, when
 applied, queued into the controller (`queue_setup`) to run through the normal closed loop.
+M075 surfaces it: the daemon (`wing_mixd::setup`, `daemon/setup_cmds.rs`) arms bounded per-strip audio rings in the
+analysis thread for a few seconds, measures them on a job thread and assembles the report on the engine thread
+(`setup_compute` / `setup_get` / `setup_dismiss` / `setup_apply` / `setup_separate`); the Setup screen of the app and
+`wing-mix-cli setup-report` (offline, multitrack recording) show it.
 
 ## Closed-loop verification without hardware
 `mix-sim` drives the real wing-simulator DSP offline (multitrack fixtures + scene → render), so the full loop

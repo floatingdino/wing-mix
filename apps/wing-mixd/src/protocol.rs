@@ -138,6 +138,41 @@ pub enum Request {
         #[serde(default)]
         b: Option<String>,
     },
+    /// M075: measure the strips' audio and compute the setup feedback report (background job; progress in
+    /// `setup_get`, events `setup_*`). Needs a console and an input with strip taps (`input.N`).
+    SetupCompute {
+        /// Seconds of strip audio to capture (default 8, 2..=30).
+        #[serde(default)]
+        capture_s: Option<f64>,
+        /// Live tempo for delay note values.
+        #[serde(default)]
+        tempo_bpm: Option<f32>,
+        /// Reply when the report is ready (else `{"started":true}` at once).
+        #[serde(default)]
+        wait: bool,
+    },
+    /// M075: job state, stem availability and the last report (items flagged dismissed/applied).
+    SetupGet,
+    /// M075: hide (or, with `dismissed: false`, show again) one item; persisted per console + scene.
+    SetupDismiss {
+        /// The item id (`setup:input.13:lowcut`; `id` is the request id, hence `item`).
+        item: String,
+        #[serde(default = "yes")]
+        dismissed: bool,
+    },
+    /// M075: apply actuatable items by id (the closed loop while autopilot runs, else one actuator move per item).
+    SetupApply {
+        ids: Vec<String>,
+        /// Give the remit confirmations the items need.
+        #[serde(default)]
+        confirm: bool,
+    },
+    /// M075: re-load the current reference file with stem separation ("Separate finely"); when no stem profile
+    /// is installed the reply says how to install it.
+    SetupSeparate {
+        #[serde(default)]
+        wait: bool,
+    },
     /// Turn this connection into an event stream.
     Subscribe,
     /// Shut the daemon down.

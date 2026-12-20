@@ -63,6 +63,8 @@ public struct DaemonStatus: Decodable, Sendable, Equatable {
     public var tuning: Tuning?
     public var session: Session?
     public var safety: Safety?
+    /// M075 setup feedback (nil from older daemons).
+    public var setup: SetupStatus?
     public var lastError: String?
     /// External tools (`uv`, `claude`) and where the daemon found them (nil path = missing).
     public var tools: [String: Tool]?

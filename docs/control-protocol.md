@@ -82,6 +82,11 @@ nothing else happens.
 | `slot_rename` | `name`, `to` | |
 | `slot_delete` | `name` | |
 | `slot_diff` | `a`, `b` (a slot, or `current` = the console now; default) | `{"a","b","params":[{"param","a","b","engineer_moved"}]}` |
+| `setup_compute` | `capture_s` (8; 2..30), `tempo_bpm`, `wait` (bool) | M075. `{"started":true,"capture_s"}` at once, or with `wait` the finished report (the `report` document of `setup_get`). Starts the setup-feedback job, see [Setup feedback](#setup-feedback). Needs a console and an input with strip taps (`input.N`). One job at a time. |
+| `setup_get` | | `{"state":"idle\|running\|done\|failed","stage","progress","error","stale","target","stems","stem_tree","report"}` |
+| `setup_dismiss` | `item` (an item id), `dismissed` (default true) | `{"item","dismissed","counts"}`; persisted per console + scene in `setup-dismissed.json`. `item` because `id` is the request id. |
+| `setup_apply` | `ids` (item ids), `confirm` (bool) | `{"queued":[ids],"applied":true,"path":"closed_loop\|direct","jobs","mode","skipped":[{id,reason}],"note"}`, or `{"applied":false,"needs_confirmation":[keys]}` when the items need remit confirmations and `confirm` is false. Advisory items are skipped (an error when nothing is applicable). |
+| `setup_separate` | `wait` | "Separate finely": re-loads the current reference **file** with stem separation (same reply as `load_reference`, plus `fine`). Without an installed stem profile it is an error whose text says how to install the fine profile. |
 | `subscribe` | | turns the connection into an event stream |
 | `quit` | | the daemon writes its final status and exits |
 
@@ -168,7 +173,7 @@ of main-tap audio analysed), `unix`, and the event's own fields.
   `snapped {report}` (M064 slot recall: `SnapReport` `{id,label,changes,skipped,phases,models,write_ms,total_ms,
   refused,aborted}`), `committed {id,label,changes}`; `started.kind` `snap`, `aborted.reason` `superseded` (a running
   move ended in place by a recall).
-- `daemon`: `started`, `console_connected`, `console_disconnected`, `input_selected`, `load_started`,
+- `daemon`: `setup_started {capture_s}`, `setup_progress {stage, progress}`, `setup_done {depth, counts}`, `setup_failed {error}`, `setup_dismissed {id, dismissed}`, `setup_applied {ids, path}` (M075), `started`, `console_connected`, `console_disconnected`, `input_selected`, `load_started`,
   `load_progress {what, stage, progress}`, `target_loaded`, `load_failed`, `roles_confirmed`, `session_started`,
   `session_stopped`, `session_ended`, `emergency_stop`, `signal {signal}`, `live_context_changed {live_context, applied}`, `panic`, `stopped`, `heartbeat` (subscribers only).
 
@@ -209,6 +214,7 @@ The current spectrum is the short-term (3 s) main analysis, refreshed every 0.5 
 daemon found each external tool; at start it merges the login shell's PATH and `~/.local/bin`, `/opt/homebrew/bin`,
 `/usr/local/bin`, nvm node bins into its own, so an app-launched daemon finds them), `slots {count,active,comparing,
 live_confirmation_needed}` (M064), `mode`, `live_context`, `live_context_applied`, `tuning {scrutiny, refine}` (M070),
+`setup {state,stage,progress,depth,counts,computed_unix,stale,stems}` (M075),
 `session {running,stopped,holding,objective,distance,
 batches,pending,touched}`, `safety {status,trips,rta_feed}`, `subscribers`, `last_error`. Absent parts are `null`.
 
@@ -280,6 +286,52 @@ M064. Keep several realised mixes, one per reference or description, and switch 
   with an EQ model switch ~63 ms (the actuator's part 33 ms, of which most waits for the console's remap); the last
   value is echoed to a second client on the console within 1 ms of the reply. Embedded sim: ~16 ms.
 
+## Setup feedback
+
+M075 exposes `mix_engine::setup` (docs/setup-feedback.md): each channel against the matching stem of the reference,
+as per-channel advice (drum tuning and damping, gain staging, low cut / EQ / compressor / gate, drive, reverb and
+delay) with the reference's numbers next to yours.
+
+- **Capture.** `setup_compute` arms a bounded audio ring per strip tap in the analysis thread
+  (`Meters::arm_capture`: mono `f32`, the last `capture_s` seconds, at most 30 s = 5.8 MB per strip at 48 kHz, freed
+  when the job ends; nothing is kept otherwise and nothing runs on an audio thread). A job thread waits until every
+  ring is full (a stalled input hands over what it has once >= 2 s), then measures each non-silent strip
+  (`mix_engine::setup::capture`; `stage` `capturing` then `measuring`; silent or too short strips are skipped and
+  said so in `notes`). The strip taps are post-fader (`CaptureTap::Processed`: tone and dynamics are what the strip
+  makes now); the role of each strip comes from mix-sources (its name, plus the audio's descriptor). Solo-bus
+  sweeps and pre-processing multitrack taps are not captured live (the CLI measures a recording instead).
+- **Report.** The engine thread assembles it (console state, remit context of the confirmed roles, the loaded
+  target's `StemTargets`, the persisted scrutiny). Without a reference with stems the depth is `none` and only
+  reference-free gain staging is offered; with the coarse profile `coarse`; with the fine cascade `fine` (the
+  report says so in `depth` and `notes`).
+- **`setup_get.report`** is the engine's `SetupReport` (`depth`, `channels[{strip,name,source,stem,notes,items}]`,
+  `fx[{slot,model,kind,channels,items}]`, `notes`) plus `counts {items,open,actuatable,advisory,dismissed,
+  channels,fx}`, `computed_unix`, `reference`, `measured [{strip,role}]`, and per item `dismissed` / `applied`.
+  Each item has the stable id `setup:<strip>:<aspect>`, `title`, `detail`, `evidence [{what,reference,yours,unit,
+  text?}]`, `confidence` and `actuation` `{type:"actuatable",action,phase,needs_confirmation,limited}` or
+  `{type:"advisory",reason}`. `stale` is true when the target changed after the report was computed.
+  `stems` says what separation the machine has (`{installed, profile: fine|coarse|null, fine, model, install,
+  hint}`); `stem_tree` lists the reference's kept stems (`{stem, path, parent, fine, confidence, bleed_db,
+  measured}`, plus `failed` cascade passes) for the GUI's tree.
+- **Apply.** While autopilot is running the items go to `Controller::queue_setup`: planned first, through the guard,
+  change budget, safety gate and keep/revert verification (`path: "closed_loop"`). In observe/suggest mode or with
+  the loop stopped, each item is submitted to the actuator as ramped moves (`path: "direct"`): the same remit +
+  safety gate, journal and `undo`, but no keep/revert measurement (the click is the consent; a suggest-mode
+  `Suggested` event would write nothing). Moves are split to the safety per-move gain limits first
+  (`SetupReport::moves_within_limits`: a +6 dB EQ boost becomes two +3 dB moves, as the planner does). Items that
+  need remit confirmations are not applied until `confirm: true`.
+- **Stems.** `load_reference` with `stems: true` separates with the installed profile; `setup_separate` repeats that
+  for the current reference file. Nothing is downloaded by the daemon: when the fine profile is missing the reply and
+  `stems.hint` point at `tools/stems/install.sh --profile fine --approved` (docs/research/stems-fine.md). Test
+  hook: `WINGMIX_STEMS_MOCK_DIR=<repo>/tools/stems` (+ `WINGMIX_STEMS_MOCK_PROFILE=coarse`) runs the stdlib mock
+  sidecar instead of the uv sidecar.
+- **CLI.** `wing-mix-cli setup-report <reference> --multitrack <dir|file.wav> [--scene <snap>] [--format md|json]`
+  (see [CLI](#cli)) runs the same pipeline offline on a multitrack recording (`CaptureTap::Input`, pre-processing).
+
+Tests: `apps/wing-mixd/tests/setup_sim.rs` (coarse mock stems through the socket: stem tree, compute, dismiss,
+apply + undo, no-stems notes, install hint; the fine cascade variant is `#[ignore = "slow..."]`), unit tests in
+`setup.rs` and `analysis.rs`.
+
 ## Console RTA feed
 
 With a console that has an RTA (`capabilities.rta`: a WING) connected and the feedback guard on (default for a real
@@ -304,6 +356,14 @@ removed; exit code 0. A second signal exits immediately (130).
 wing-mix-cli run --console sim --sim-scene degraded --sim-speed 0 --reference ref.wav --mode suggest
 wing-mix-cli run --console 192.168.1.20 --input WING --channels 1,2 --solo-channels 3,4 --describe "warmer vocal" --mode autopilot
 ```
+
+`wing-mix-cli setup-report <reference.wav|profile.json> --multitrack <dir|file.wav> [--scene <file.snap|factory|reference|degraded>]
+[--format md|json] [--scrutiny 0.5..1.5] [--state-dir DIR] [--cache-dir DIR] [--out FILE]` (M075): setup feedback offline. The
+reference is separated with the installed stem profile (fine when installed; with none, or only the coarse one, it
+says so on stderr with the install command and reports what it can); the multitrack is a directory of WAVs (one strip
+per file, named after the file) or one multichannel WAV, measured as recorded (pre-processing); `--scene` supplies the
+console state the advice is checked against (default: the factory scene). `md` is a readable report, `json` the same
+document as `setup_get.report`.
 
 `wing-mix-cli ctl [--state-dir DIR] <request>` sends one request to a running daemon (`ctl status`, `ctl STOP`,
 `ctl '{"cmd":"set_mode","mode":"observe"}'`); `ctl subscribe` prints its event stream.

@@ -105,4 +105,20 @@ AdviceItem { id, kind, strip, title, detail, evidence: [{ what, reference, yours
 - Toms are one stem: per-tom tuning needs a clustering of the toms stem by pitch.
 - WING delay FACTOR (note multiplier) is ignored: the TIME param is set directly.
 - Reverb decay ≈ RT60 is uncalibrated against the WING algorithms.
-- The daemon/GUI/CLI surface (capturing solo audio for the report, dismiss/apply) is M075.
+- Live capture is from the strip taps (post-fader). Capturing through the solo bus (M062 sweep) and pre-processing
+  taps live is not done; the CLI measures a multitrack recording instead.
+
+## Daemon, GUI and CLI (M075)
+
+- **Daemon** (docs/control-protocol.md#setup-feedback): `setup_compute` (bounded per-strip audio rings armed only
+  during the capture, measured on a job thread), `setup_get`, `setup_dismiss`, `setup_apply`, `setup_separate`;
+  `status.setup`; events `setup_*`. Dismissals persist per console + scene.
+- **GUI, Setup screen:** the reference's stem tree (which stems exist, confidence and bleed, which of your channels
+  use each), one card per measured channel (role, matched stem, items grouped Tuning & damping / Gain staging /
+  Channel strip / Drive / FX, each with your numbers next to the reference's, a confidence, **Apply** and
+  **Dismiss**, or an **Advisory** badge with the reason), an FX section, and **Separate finely**, which re-loads the
+  reference with stems when the fine profile is installed and otherwise explains the install
+  (`tools/stems/install.sh --profile fine --approved`, about 1.3 GB, nothing downloaded without it).
+- **CLI:** `wing-mix-cli setup-report <reference> --multitrack <dir> [--scene <snap>] [--format md|json]`.
+- Applying: closed loop while autopilot runs, else one actuator move per item; EQ boosts and trims are split to the
+  safety per-move limit (a +6 dB boost is two +3 dB moves), so a large correction takes two moves and a re-measure.

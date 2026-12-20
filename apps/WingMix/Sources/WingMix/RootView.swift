@@ -31,6 +31,7 @@ struct RootView: View {
                     case .listen: ListenView(model: model)
                     case .remit: RemitView(model: model)
                     case .live: LiveView(model: model)
+                    case .setup: SetupView(model: model)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

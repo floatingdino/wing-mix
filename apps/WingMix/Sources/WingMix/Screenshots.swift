@@ -120,6 +120,32 @@ extension AppModel {
         NSApp.terminate(nil)
     }
 
+    /// `WINGMIX_SETUP_SHOT=1` + `WINGMIX_DEMO` + `WINGMIX_SHOTS` (M075), with `WINGMIX_STEMS_MOCK_DIR=<repo>/tools/stems`
+    /// so the reference is separated by the mock stem sidecar (no weights are installed or downloaded): the demo
+    /// reference is re-loaded with stems, the strips are measured -> `setup.png`; then the same screen with the
+    /// "Separate finely" explanation of a machine without the fine profile (a fixture: `setup-install.png`).
+    func captureSetup(to dir: String) async {
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        try? await Task.sleep(for: .seconds(3))
+        await send("load_reference", ["path": .string(referenceURL?.path(percentEncoded: false) ?? ""), "stems": true, "wait": true],
+                   timeout: 240)
+        await send("setup_compute", ["capture_s": 6, "wait": true], timeout: 240)
+        screen = .setup
+        await refreshStatus()
+        await refreshSetup()
+        try? await Task.sleep(for: .seconds(1))
+        render(.setup, to: dir + "/setup.png")
+        let fixture = #"{"installed":false,"profile":null,"fine":false,"install":"tools/stems/install.sh --profile fine --approved"}"#
+        if var st = setup, let none = try? Wire.decoder.decode(StemsInfo.self, from: Data(fixture.utf8)) {
+            st.stems = none
+            frozenSetup = true
+            setup = st
+            showSeparateHelp = true
+            render(.setup, to: dir + "/setup-install.png")
+        }
+        NSApp.terminate(nil)
+    }
+
     /// Wait (up to ~3 min) until `n` more moves were kept.
     private func waitForKeptMoves(_ n: Int) async {
         let start = snapshot?.moves.filter { $0.outcome == "kept" }.count ?? 0
@@ -161,6 +187,7 @@ struct ShotView: View {
             case .listen: ListenView(model: model)
             case .remit: RemitView(model: model)
             case .live: LiveView(model: model)
+            case .setup: SetupView(model: model)
             }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)

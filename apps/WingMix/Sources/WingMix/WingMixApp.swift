@@ -6,8 +6,9 @@ import WingMixCore
 ///
 /// `--smoke-test`: build the model (reads the status file, locates the daemon binary, starts nothing), print a
 /// line and quit after a second; used by `smoke.sh` / `make app`.
-/// `WINGMIX_DEMO=<dir>` + `WINGMIX_SCREEN=target|listen|remit|live`: demo session for the screenshots.
+/// `WINGMIX_DEMO=<dir>` + `WINGMIX_SCREEN=target|listen|remit|live|setup`: demo session for the screenshots.
 /// `WINGMIX_REMIT_SHOT=<scene.snap>` + `WINGMIX_SHOTS=<dir>`: Remit bulk-editing screenshots (Screenshots.swift).
+/// `WINGMIX_SETUP_SHOT=1` + `WINGMIX_DEMO` + `WINGMIX_SHOTS` (+ `WINGMIX_STEMS_MOCK_DIR`): setup-feedback screenshots.
 /// `WINGMIX_SLOTS_SHOT=1` + `WINGMIX_DEMO` + `WINGMIX_SHOTS`: mix-slot screenshots (Screenshots.swift).
 @main
 struct WingMixApp: App {
@@ -42,6 +43,10 @@ struct WingMixApp: App {
                     if let dir = env["WINGMIX_DEMO"], !dir.isEmpty { await model.runDemo(dir: dir) }
                     if env["WINGMIX_SLOTS_SHOT"] == "1", let shots = env["WINGMIX_SHOTS"], !shots.isEmpty {
                         await model.captureSlots(to: shots)
+                        return
+                    }
+                    if env["WINGMIX_SETUP_SHOT"] == "1", let shots = env["WINGMIX_SHOTS"], !shots.isEmpty {
+                        await model.captureSetup(to: shots)
                         return
                     }
                     if let shots = env["WINGMIX_SHOTS"], !shots.isEmpty { await model.captureScreens(to: shots) }

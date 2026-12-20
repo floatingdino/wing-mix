@@ -368,6 +368,24 @@ impl SetupReport {
     }
 }
 
+impl SetupReport {
+    /// [`Self::moves`], each split into consecutive moves within the safety per-move gain limits (M036), the form
+    /// the actuator's gate accepts (a +6 dB EQ boost becomes two +3 dB moves).
+    pub fn moves_within_limits(
+        &self,
+        ids: Option<&[&str]>,
+        state: &ConsoleState,
+        remit: &Remit<'_>,
+        safety: &mix_actuator::SafetyConfig,
+    ) -> Vec<PlannedMove> {
+        let moves: Vec<(usize, PlannedMove)> = self.moves(ids).into_iter().enumerate().collect();
+        crate::plan::split_moves_in(moves, state, remit, Some(safety))
+            .into_iter()
+            .map(|x| x.1)
+            .collect()
+    }
+}
+
 /// Which reference stem holds a role's source: (fine stem, coarse parent, match factor of the parent, kinds a
 /// coarse parent supports). `None` for roles without a stem (speech, brass, playback...).
 pub fn stem_for_role(role: &str) -> Option<(Option<StemKind>, StemKind)> {
