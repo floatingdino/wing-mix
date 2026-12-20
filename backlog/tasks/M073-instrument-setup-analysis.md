@@ -2,7 +2,7 @@
 id: M073
 title: Per-instrument setup analysis (drum tuning, strip inference, drive, reverb/delay)
 stage: S4
-status: review
+status: done
 owner: agent-M073
 depends: []
 branch: task/M073
