@@ -2,7 +2,7 @@
 id: M074
 title: Per-channel setup feedback engine (reference stems vs the user's channels)
 stage: S4
-status: review
+status: done
 owner: agent-M074
 depends: [M072, M073]
 branch: task/M074
