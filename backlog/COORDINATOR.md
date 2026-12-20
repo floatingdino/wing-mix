@@ -9,6 +9,7 @@ scaffolding/IO/GUI (see `model:` in each task), (6) update this file.
 ## In flight
 | Task | Agent | Model | Branch | Started |
 |---|---|---|---|---|
+| M075 | pending | sonnet | task/M075 | 2026-12-21 |
 
 ## Decisions log
 - 2026-10-30: Rust workspace + SwiftUI app + daemon/control.sock, mirroring wing-simulator. Reuse wing-simulator
@@ -26,3 +27,4 @@ scaffolding/IO/GUI (see `model:` in each task), (6) update this file.
 - 2026-12-20: M072 merged. Fine cascade = audio-separator: BS-Roformer-SW root, MDX23C DrumSep, bs_roformer karaoke (~2.3 GB total). Weights' licences unstated/NC: personal use only, never redistributed. Download awaits user approval.
 - 2026-12-20: M073 merged (crate mix-setup). Follow-ups for M074: tone targets from ref stems, pass bleed_db, prefer-cuts EQ cost, blind RT60 for dense material, drive calibration on real stems.
 - 2026-12-20: M077 merged (dispatcher waits on apply lock before ParamsRemapped). Upstream follow-up: wing-model set_with fires the change hook before activate_model.
+- 2026-12-21: M074 merged (mix_engine::setup, mix_core::setup). M076 blocked on fine-weights approval. Follow-ups: EQ prefer-cuts, per-tom pitch split, WING delay FACTOR, FX decay vs RT60 calibration, fine_cascade mock test ~8.7 s.
