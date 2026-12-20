@@ -9,7 +9,8 @@ scaffolding/IO/GUI (see `model:` in each task), (6) update this file.
 ## In flight
 | Task | Agent | Model | Branch | Started |
 |---|---|---|---|---|
-| M074 | pending | opus | task/M074 | 2026-12-20 |
+| M077 | a20acf8b | sonnet | task/M077 | 2026-12-20 |
+| M074 | a4319377 | opus | task/M074 | 2026-12-20 |
 
 ## Decisions log
 - 2026-10-30: Rust workspace + SwiftUI app + daemon/control.sock, mirroring wing-simulator. Reuse wing-simulator
