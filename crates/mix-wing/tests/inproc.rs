@@ -94,6 +94,35 @@ fn console_side_changes_arrive_as_external_events() {
     );
 }
 
+/// M077: a subscriber that sees `ParamsRemapped` must already read the new model's params (the mirror's change
+/// hook fires before the store re-points the slot descriptors; the dispatcher waits for the switch to finish).
+#[test]
+fn params_remapped_is_emitted_after_the_params_follow_the_model() {
+    let con = InProc::start();
+    let s = con.connect();
+    let rx = s.subscribe();
+    let strip = StripId::new("input", 2);
+    for i in 0..40 {
+        let model = if i % 2 == 0 { "GATE" } else { "COMP" };
+        con.console_set_enum("ch/2/dyn/mdl", model);
+        let evs = wait_for(
+            &rx,
+            |e| matches!(e, SurfaceEvent::ParamsRemapped { model: m, .. } if m == model),
+        );
+        assert!(
+            evs.iter().any(|e| matches!(e,
+                SurfaceEvent::ParamsRemapped { model: m, .. } if m == model)),
+            "{model}: {evs:?}"
+        );
+        let has_range = s
+            .params(&strip)
+            .unwrap()
+            .iter()
+            .any(|p| p.id.as_str() == "input.2/dyn/range");
+        assert_eq!(has_range, model == "GATE", "iteration {i} ({model})");
+    }
+}
+
 #[test]
 fn writes_reach_the_console_quantised() {
     let con = InProc::start();
