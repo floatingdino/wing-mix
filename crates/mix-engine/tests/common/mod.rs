@@ -173,6 +173,7 @@ pub fn profile(reference: &Render, measured: &Measured, kb: &KnowledgeBase) -> T
         model: "perfect-separation".into(),
         stems,
         masking: Vec::new(),
+        ..Default::default()
     });
     p
 }

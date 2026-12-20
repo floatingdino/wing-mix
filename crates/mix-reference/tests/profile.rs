@@ -29,6 +29,7 @@ impl StemTargetProvider for CountingStems {
             model: "test@0".into(),
             stems: Default::default(),
             masking: Vec::new(),
+            ..Default::default()
         }))
     }
 }
@@ -230,6 +231,7 @@ impl StemTargetProvider for OverlappingStems {
             model: "overlap@0".into(),
             stems: [(StemKind::Vocals, sp()), (StemKind::Guitar, sp())].into(),
             masking: Vec::new(),
+            ..Default::default()
         }))
     }
 }

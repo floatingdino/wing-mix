@@ -292,6 +292,7 @@ impl StemTargetProvider for StemSeparator {
             model: format!("{}@{}", entry.meta.model, entry.meta.version),
             stems,
             masking: Vec::new(),
+            ..Default::default()
         };
         targets.masking = stem_masking(&targets);
         Ok(Some(targets))

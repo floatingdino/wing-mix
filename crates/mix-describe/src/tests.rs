@@ -155,6 +155,7 @@ fn scoped_terms_become_intents_or_stem_edits() {
         )]
         .into(),
         masking: vec![],
+        ..Default::default()
     });
     let d = describe("warm bass", Some(&base), kb(), &off());
     let st = d.profile.stems.as_ref().unwrap();

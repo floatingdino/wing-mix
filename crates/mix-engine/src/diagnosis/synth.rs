@@ -111,6 +111,7 @@ fn stem_curve(k: StemKind, f: f32) -> f32 {
         StemKind::Guitar => bump(f, 1500.0, -6.0, 2.5),
         StemKind::Drums => bump(f, 3000.0, -10.0, 0.8),
         StemKind::Piano | StemKind::Other => bump(f, 800.0, -8.0, 1.5),
+        fine => return stem_curve(fine.root(), f),
     };
     // Vocals and guitars are high-passed.
     if matches!(k, StemKind::Vocals | StemKind::Guitar) && f < 100.0 {
@@ -128,6 +129,7 @@ pub fn stem_level(k: StemKind) -> f32 {
         StemKind::Guitar => -8.0,
         StemKind::Drums => -5.0,
         StemKind::Piano | StemKind::Other => -10.0,
+        fine => stem_level(fine.root()) - 6.0,
     }
 }
 
@@ -157,6 +159,7 @@ pub fn profile_with_stems() -> TargetProfile {
         model: "synthetic".into(),
         stems,
         masking: Vec::new(),
+        ..Default::default()
     });
     p
 }
@@ -223,6 +226,14 @@ pub fn strip_name(k: StemKind) -> &'static str {
         StemKind::Drums => "Kick",
         StemKind::Piano => "Piano",
         StemKind::Other => "Keys",
+        StemKind::Snare => "Snare",
+        StemKind::Toms => "Tom 1",
+        StemKind::HiHat => "Hi-Hat",
+        StemKind::Cymbals => "OH",
+        StemKind::Kick => "Kick In",
+        StemKind::LeadVocal => "Lead Vox",
+        StemKind::BackingVocal => "BVs",
+        StemKind::OtherRest => "Synth",
     }
 }
 
