@@ -87,3 +87,8 @@ Source of truth is each task file's header. `python3 tools/backlog.py --ready` l
 | M069 | Flaky-test sweep: deterministic timing-sensitive tests | M068 | sonnet |
 | M070 | Analysis scrutiny + refinement mode | M069 | opus |
 | M071 | Test wing-sim daemons must not outlive their test | M070 | sonnet |
+| M072 | Fine stem cascade (drumsep, lead/backing vox, guitar, keys) | - | opus |
+| M073 | Per-instrument setup analysis (tuning, strip, drive, verb/delay) | - | opus |
+| M074 | Per-channel setup feedback engine | M072, M073 | opus |
+| M075 | Setup feedback in GUI, daemon protocol, CLI | M074 | sonnet |
+| M076 | Evaluate fine stems + setup feedback on fixtures | M074 | opus |
