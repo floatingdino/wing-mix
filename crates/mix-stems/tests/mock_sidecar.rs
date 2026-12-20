@@ -12,6 +12,8 @@ use mix_stems::*;
 
 const SR: u32 = 48_000;
 const SECS: f64 = 8.0;
+/// Fine-cascade tests analyse ~15 stems: a shorter song keeps them well under 10 s in dev.
+const FINE_SECS: f64 = 4.5;
 
 fn python_ok() -> bool {
     std::process::Command::new("python3")
@@ -48,6 +50,10 @@ impl Drop for Dir {
 
 /// Stereo test "song": 60 Hz bass (steady), 1 kHz vocal-ish tone, and 8 kHz noise bursts; louder second half.
 fn write_song(path: &Path) {
+    write_song_secs(path, SECS)
+}
+
+fn write_song_secs(path: &Path, secs: f64) {
     let spec = hound::WavSpec {
         channels: 2,
         sample_rate: SR,
@@ -56,7 +62,7 @@ fn write_song(path: &Path) {
     };
     let mut w = hound::WavWriter::create(path, spec).unwrap();
     let mut rng = 0x2545F4914F6CDD1Du64;
-    let n = (SECS * SR as f64) as usize;
+    let n = (secs * SR as f64) as usize;
     let mut hp = 0.0f32;
     for i in 0..n {
         let t = i as f32 / SR as f32;
@@ -67,7 +73,7 @@ fn write_song(path: &Path) {
         let hf = white - hp; // crude high-pass
         hp += 0.2 * hf;
         let burst = if (t * 4.0).fract() < 0.1 { 1.0 } else { 0.05 };
-        let gain = if t > SECS as f32 / 2.0 { 1.0 } else { 0.5 };
+        let gain = if t > secs as f32 / 2.0 { 1.0 } else { 0.5 };
         let bass = (2.0 * std::f32::consts::PI * 60.0 * t).sin() * 0.25;
         let voc = (2.0 * std::f32::consts::PI * 1000.0 * t).sin() * 0.12;
         let x = (bass + voc + hf * 0.3 * burst) * gain;
@@ -86,7 +92,17 @@ fn config(cache: &Path, mode: &str) -> StemConfig {
         version: "mock-1".into(),
         device: "auto".into(),
         timeout: Some(Duration::from_secs(60)),
+        depth: StemDepth::Coarse,
+        cascade: None,
     }
+}
+
+/// The real `fine` cascade spec run by the mock backend (which reports version "mock-1" for every pass).
+fn fine_config(cache: &Path, cmd: SidecarCommand) -> StemConfig {
+    let mut c = StemConfig::fine(cmd, cache, "fine").unwrap();
+    c.version = "mock-1".into();
+    c.timeout = Some(Duration::from_secs(120));
+    c
 }
 
 fn pid_dead(pid: i32) -> bool {
@@ -108,6 +124,7 @@ fn tiny_request(dir: &Path) -> Request {
         out_dir: dir.join("out"),
         model: "htdemucs".into(),
         device: "cpu".into(),
+        cascade: None,
     }
 }
 
@@ -353,4 +370,257 @@ fn cancel_kills_process_group() {
         .parse()
         .unwrap();
     assert!(pid_dead(pid));
+}
+
+fn centroid(e: &[mix_core::Stat]) -> f32 {
+    let w: Vec<f32> = e.iter().map(|s| 10f32.powf(s.p50 / 10.0)).collect();
+    w.iter().enumerate().map(|(i, x)| i as f32 * x).sum::<f32>() / w.iter().sum::<f32>()
+}
+
+#[test]
+fn fine_cascade_tree_quality_and_cache() {
+    if !python_ok() {
+        return;
+    }
+    let d = Dir::new("fine");
+    let song = d.0.join("song.wav");
+    write_song_secs(&song, FINE_SECS);
+    let cache = d.0.join("cache");
+    let seen = Arc::new(Mutex::new(Vec::<f32>::new()));
+    let s2 = seen.clone();
+    let sep = StemSeparator::new(fine_config(&cache, mock_cmd("")))
+        .with_progress(move |p| s2.lock().unwrap().push(p));
+    let (p, status) = profile_with_stems(&song, None, None, Ok(sep)).unwrap();
+    assert_eq!(
+        status,
+        StemsStatus::Used {
+            model: "fine@mock-1".into()
+        }
+    );
+    p.validate().unwrap();
+    let st = p.stems.as_ref().unwrap();
+    use StemKind::*;
+    assert_eq!(
+        st.stems.keys().copied().collect::<Vec<_>>(),
+        [Vocals, Drums, Bass, Other]
+    );
+    assert_eq!(
+        st.fine.keys().copied().collect::<Vec<_>>(),
+        [
+            Guitar,
+            Piano,
+            Kick,
+            Snare,
+            Toms,
+            HiHat,
+            Cymbals,
+            LeadVocal,
+            BackingVocal,
+            OtherRest
+        ]
+    );
+    assert_eq!(st.tree[&Drums], [Kick, Snare, Toms, HiHat, Cymbals]);
+    assert_eq!(st.tree[&Vocals], [LeadVocal, BackingVocal]);
+    assert_eq!(st.tree[&Other], [Guitar, Piano, OtherRest]);
+    assert!(!st.tree.contains_key(&Bass));
+    for (parent, kids) in &st.tree {
+        assert!(kids.iter().all(|k| k.parent() == Some(*parent)));
+    }
+    assert!(st.failed.is_empty());
+    // quality for every stem, in range; masking stays on the coarse layer
+    assert_eq!(st.quality.len(), 14);
+    for (k, q) in &st.quality {
+        assert!((0.0..=1.0).contains(&q.confidence), "{k:?} {q:?}");
+        assert!(q.bleed_db <= 0.0 && q.bleed_db >= -60.0, "{k:?} {q:?}");
+    }
+    assert!(st
+        .masking
+        .iter()
+        .all(|m| st.stems.contains_key(&m.masked) && st.stems.contains_key(&m.masker)));
+    // band-split mock: the kick sits below the cymbals; children are quieter than their parent
+    let (k, c) = (
+        centroid(&st.fine[&Kick].erb_rel_db),
+        centroid(&st.fine[&Cymbals].erb_rel_db),
+    );
+    assert!(k < c, "{k} {c}");
+    assert!(
+        st.fine[&LeadVocal].level_rel_mix_db.p50 <= st.stems[&Vocals].level_rel_mix_db.p50 + 0.5
+    );
+    let prog = seen.lock().unwrap().clone();
+    assert!(
+        prog.windows(2).all(|w| w[0] <= w[1]) && *prog.last().unwrap() == 1.0,
+        "{prog:?}"
+    );
+    // JSON round trip
+    let back =
+        mix_reference::profile_from_json(&mix_reference::profile_to_json(&p).unwrap()).unwrap();
+    assert_eq!(back, p);
+    // the cache entry records the tree and per-pass timing
+    let entries: Vec<_> = std::fs::read_dir(&cache).unwrap().flatten().collect();
+    assert_eq!(entries.len(), 1);
+    let meta: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(entries[0].path().join("meta.json")).unwrap())
+            .unwrap();
+    assert_eq!(meta["passes"].as_array().unwrap().len(), 3);
+    assert!(meta["stems"]["drums/kick"]
+        .as_str()
+        .unwrap()
+        .ends_with(".wav"));
+}
+
+/// Cache hit/miss on the stem level (no per-stem analysis, so it stays fast).
+#[test]
+fn fine_cache_keys_follow_spec() {
+    if !python_ok() {
+        return;
+    }
+    let d = Dir::new("fine-cache");
+    let song = d.0.join("song.wav");
+    write_song_secs(&song, FINE_SECS);
+    let cache = d.0.join("cache");
+    let ing = mix_reference::ingest_file(&song).unwrap();
+    let sep = |c: StemConfig| StemSeparator::new(c).separate(&ing.audio, &ing.blake3);
+    let first = sep(fine_config(&cache, mock_cmd(""))).unwrap();
+    assert_eq!(first.meta.tree[""], ["bass", "drums", "other", "vocals"]);
+    // hit: same spec, no sidecar needed
+    let dead = || SidecarCommand::custom("/nonexistent/sidecar", vec![]);
+    let hit = sep(fine_config(&cache, dead())).unwrap();
+    assert_eq!(hit.dir, first.dir);
+    // miss when the spec changes (another karaoke model) ...
+    let mut cfg = fine_config(&cache, dead());
+    cfg.cascade.as_mut().unwrap()["passes"][2]["model"] =
+        "mel_band_roformer_karaoke_becruily.ckpt".into();
+    assert!(matches!(sep(cfg), Err(StemsError::Unavailable(_))));
+    // ... when the pinned version changes, or for a coarse request on the same cache
+    let mut cfg = fine_config(&cache, dead());
+    cfg.version = "mock-2".into();
+    assert!(matches!(sep(cfg), Err(StemsError::Unavailable(_))));
+    let mut cfg = config(&cache, "");
+    cfg.command = dead();
+    assert!(matches!(sep(cfg), Err(StemsError::Unavailable(_))));
+}
+
+#[test]
+fn fine_child_failure_keeps_coarse_stem() {
+    if !python_ok() {
+        return;
+    }
+    let d = Dir::new("fine-partial");
+    let song = d.0.join("song.wav");
+    write_song_secs(&song, FINE_SECS);
+    let cmd = mock_cmd("").with_env("WINGMIX_STEMS_MOCK_FAIL_PASS", "drums");
+    let (p, status) = profile_with_stems(
+        &song,
+        None,
+        None,
+        Ok(StemSeparator::new(fine_config(&d.0.join("c"), cmd))),
+    )
+    .unwrap();
+    match &status {
+        StemsStatus::Partial { model, failed } => {
+            assert_eq!(model, "fine@mock-1");
+            assert_eq!(failed.len(), 1);
+            assert!(
+                failed[0].starts_with("drums: ") && failed[0].contains("mock pass failure"),
+                "{failed:?}"
+            );
+        }
+        s => panic!("{s:?}"),
+    }
+    let st = p.stems.unwrap();
+    assert!(st.stems.contains_key(&StemKind::Drums));
+    assert!(!st.tree.contains_key(&StemKind::Drums));
+    assert!(st.fine.keys().all(|k| k.parent() != Some(StemKind::Drums)));
+    assert!(st.fine.contains_key(&StemKind::LeadVocal));
+    assert!(st.failed.contains_key("drums"));
+}
+
+#[test]
+fn fine_root_failure_and_version_mismatch_fall_back() {
+    if !python_ok() {
+        return;
+    }
+    let d = Dir::new("fine-fail");
+    let song = d.0.join("song.wav");
+    write_song_secs(&song, FINE_SECS);
+    let cmd = mock_cmd("").with_env("WINGMIX_STEMS_MOCK_FAIL_PASS", "root");
+    let (p, status) = profile_with_stems(
+        &song,
+        None,
+        None,
+        Ok(StemSeparator::new(fine_config(&d.0.join("a"), cmd))),
+    )
+    .unwrap();
+    assert!(
+        matches!(&status, StemsStatus::Failed(m) if m.contains("mock pass failure")),
+        "{status:?}"
+    );
+    assert!(p.stems.is_none());
+    // the real spec pins audio-separator's version; the mock reports mock-1
+    let mut cfg = fine_config(&d.0.join("b"), mock_cmd(""));
+    cfg.version = StemConfig::fine(mock_cmd(""), "x", "fine").unwrap().version;
+    let (_, status) = profile_with_stems(&song, None, None, Ok(StemSeparator::new(cfg))).unwrap();
+    assert!(
+        matches!(&status, StemsStatus::Failed(m) if m.contains("pinned")),
+        "{status:?}"
+    );
+    assert!(StemConfig::fine(mock_cmd(""), "x", "nope").is_err());
+}
+
+#[test]
+fn fine_config_from_state_dir_and_specs() {
+    let d = Dir::new("fine-state");
+    std::fs::create_dir_all(d.0.join("stems")).unwrap();
+    std::fs::write(
+        d.0.join("stems/installed.json"),
+        r#"{"profile":"fine","model":"fine","cascade":"fine"}"#,
+    )
+    .unwrap();
+    let c = StemConfig::from_state_dir(&d.0).unwrap();
+    assert_eq!(c.depth, StemDepth::Fine);
+    assert_eq!(c.model, "fine");
+    assert_eq!(c.version, "0.49.1");
+    assert!(c.cache_model().starts_with("fine+") && c.cache_model().len() == 17);
+    assert_eq!(c.timeout_for(240.0), Duration::from_secs(1560));
+    std::fs::write(d.0.join("stems/installed.json"), r#"{"model":"htdemucs"}"#).unwrap();
+    let c = StemConfig::from_state_dir(&d.0).unwrap();
+    assert_eq!(
+        (c.depth, c.cache_model()),
+        (StemDepth::Coarse, "htdemucs".to_string())
+    );
+    let mut names = cascade_names();
+    names.sort();
+    assert_eq!(names, ["fine", "fine-demucs"]);
+    // every pass output maps onto a StemKind path
+    for n in names {
+        let spec = cascade_spec(&n).unwrap();
+        for p in spec["passes"].as_array().unwrap() {
+            for path in p["outputs"].as_object().unwrap().values() {
+                assert!(
+                    StemKind::from_path(path.as_str().unwrap()).is_some(),
+                    "{n}: {path}"
+                );
+            }
+        }
+    }
+}
+
+/// The sidecar's stdlib unit tests (tools/stems/tests), so `make check` covers the Python side too.
+#[test]
+fn python_unit_tests() {
+    if !python_ok() {
+        return;
+    }
+    let out = std::process::Command::new("python3")
+        .args(["-m", "unittest", "discover", "-s", "tests"])
+        .current_dir(tools_dir())
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
 }

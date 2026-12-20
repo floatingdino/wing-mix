@@ -1,4 +1,6 @@
-//! Separated-stem cache: `<dir>/<blake3(file)>-<model>@<version>/{<stem>.wav…, meta.json}`.
+//! Separated-stem cache: `<dir>/<blake3(file)>-<model>@<version>/{<stem>.wav…, meta.json}`. For a fine cascade
+//! `<model>` is `<cascade>+<blake3(spec)[..12]>`, so any change to the passes or their pinned models is a miss;
+//! tree paths are stored as `drums_kick.wav` etc.
 //!
 //! Entries are written into a temp directory and renamed into place, so a crash never leaves a half entry that
 //! looks valid. Stems are analysis-rate-agnostic float WAVs exactly as the sidecar wrote them.
@@ -18,6 +20,16 @@ pub struct CacheMeta {
     /// Stem name → file name inside the entry.
     pub stems: BTreeMap<String, String>,
     pub elapsed_s: f64,
+    /// Fine cascade (M072; absent in older entries): parent path → children, models per pass, failed child passes
+    /// and per-pass timing.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tree: BTreeMap<String, Vec<String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub models: BTreeMap<String, crate::client::PassModel>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub failed: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub passes: Vec<crate::client::PassReport>,
 }
 
 #[derive(Clone, Debug)]
@@ -125,6 +137,10 @@ impl StemCache {
             device: result.device.clone(),
             stems,
             elapsed_s: result.elapsed_s,
+            tree: result.tree.clone(),
+            models: result.models.clone(),
+            failed: result.failed.clone(),
+            passes: result.passes.clone(),
         };
         std::fs::write(
             scratch.join("meta.json"),

@@ -251,7 +251,7 @@ fn align_songs(
 }
 
 const PROFILE_USAGE: &str =
-    "usage: profile <file> [--section N] [--out file.json] [--cache-dir DIR] [--stems [--state-dir DIR]]  (sections are listed on stderr; --stems adds per-stem targets when the optional sidecar is installed)";
+    "usage: profile <file> [--section N] [--out file.json] [--cache-dir DIR] [--stems [--state-dir DIR]]  (sections are listed on stderr; --stems adds per-stem targets when the optional sidecar is installed; with install.sh --profile fine they include the fine cascade: kick/snare/toms/hi-hat/cymbals, lead/backing vocals, guitar/piano)";
 
 /// `profile <file>`: decode a reference, detect sections, build a TargetProfile (JSON to --out or stdout).
 fn profile(args: &[String]) -> i32 {
@@ -304,6 +304,9 @@ fn profile(args: &[String]) -> i32 {
     };
     match &stems_status {
         Some(mix_stems::StemsStatus::Used { model }) => eprintln!("stems: {model}"),
+        Some(mix_stems::StemsStatus::Partial { model, failed }) => {
+            eprintln!("stems: {model} (partial; coarse stem kept for failed passes: {failed:?})")
+        }
         Some(mix_stems::StemsStatus::Unavailable(why)) => eprintln!("stems unavailable: {why}"),
         Some(mix_stems::StemsStatus::Failed(why)) => {
             eprintln!("stems failed (profile has none): {why}")

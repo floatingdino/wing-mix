@@ -13,8 +13,8 @@ pub use features::{
 };
 pub use profile::{
     AnalysisParams, DescriptorDelta, DynamicsTarget, LoudnessTarget, MaskingPair, MatchWeights,
-    ProfileSource, SectionProfile, SectionRef, StemKind, StemProfile, StemTargets, StereoTarget,
-    TargetProfile, TonalTarget, TransientTarget, PROFILE_SCHEMA_VERSION,
+    ProfileSource, SectionProfile, SectionRef, StemKind, StemProfile, StemQuality, StemTargets,
+    StereoTarget, TargetProfile, TonalTarget, TransientTarget, PROFILE_SCHEMA_VERSION,
 };
 
 /// Crate name, used by the scaffold smoke test.

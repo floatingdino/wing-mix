@@ -184,7 +184,12 @@ pub struct SectionProfile {
     pub onset_rate_hz: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+/// A separated stem. The first six are the coarse model stems (4-stem Demucs, or 6-stem with guitar/piano); the
+/// rest come from the fine cascade (M072) and have a [`parent`](StemKind::parent). Guitar and piano are children of
+/// `Other` in a fine cascade but coarse stems of a 6-stem model, so where a stem sits is recorded in
+/// [`StemTargets`] (`stems` vs `fine`), and `parent()` is the semantic relation. Serialized by variant name (old
+/// profiles only contain the first six; variants are only ever appended).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum StemKind {
     Vocals,
     Drums,
@@ -192,15 +197,143 @@ pub enum StemKind {
     Other,
     Guitar,
     Piano,
+    Kick,
+    Snare,
+    Toms,
+    HiHat,
+    /// Ride + crash.
+    Cymbals,
+    LeadVocal,
+    BackingVocal,
+    /// What is left of `Other` after guitar and piano (synths, organ, strings, FX...).
+    OtherRest,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+impl StemKind {
+    /// The 4-stem coarse layer.
+    pub const COARSE: [StemKind; 4] = [
+        StemKind::Vocals,
+        StemKind::Drums,
+        StemKind::Bass,
+        StemKind::Other,
+    ];
+
+    /// Every kind, in declaration order.
+    pub const ALL: [StemKind; 14] = [
+        StemKind::Vocals,
+        StemKind::Drums,
+        StemKind::Bass,
+        StemKind::Other,
+        StemKind::Guitar,
+        StemKind::Piano,
+        StemKind::Kick,
+        StemKind::Snare,
+        StemKind::Toms,
+        StemKind::HiHat,
+        StemKind::Cymbals,
+        StemKind::LeadVocal,
+        StemKind::BackingVocal,
+        StemKind::OtherRest,
+    ];
+
+    /// The coarse stem this one is part of (None for the 4 coarse stems).
+    pub fn parent(self) -> Option<StemKind> {
+        use StemKind::*;
+        match self {
+            Vocals | Drums | Bass | Other => None,
+            Kick | Snare | Toms | HiHat | Cymbals => Some(Drums),
+            LeadVocal | BackingVocal => Some(Vocals),
+            Guitar | Piano | OtherRest => Some(Other),
+        }
+    }
+
+    /// The 4-stem coarse stem at the top of this one's chain (itself for the coarse four).
+    pub fn root(self) -> StemKind {
+        self.parent().unwrap_or(self)
+    }
+
+    /// Children of a coarse stem in the cascade (empty for the others).
+    pub fn children(self) -> Vec<StemKind> {
+        StemKind::ALL
+            .into_iter()
+            .filter(|k| k.parent() == Some(self))
+            .collect()
+    }
+
+    /// Sidecar stem name / cascade tree path (`"drums/kick"`); coarse stems are their model name (`"vocals"`).
+    pub fn path(self) -> &'static str {
+        use StemKind::*;
+        match self {
+            Vocals => "vocals",
+            Drums => "drums",
+            Bass => "bass",
+            Other => "other",
+            Guitar => "other/guitar",
+            Piano => "other/piano",
+            Kick => "drums/kick",
+            Snare => "drums/snare",
+            Toms => "drums/toms",
+            HiHat => "drums/hihat",
+            Cymbals => "drums/cymbals",
+            LeadVocal => "vocals/lead",
+            BackingVocal => "vocals/backing",
+            OtherRest => "other/rest",
+        }
+    }
+
+    /// Inverse of [`path`](StemKind::path); also accepts the 6-stem model's coarse `"guitar"` / `"piano"`.
+    pub fn from_path(p: &str) -> Option<StemKind> {
+        match p {
+            "guitar" => Some(StemKind::Guitar),
+            "piano" => Some(StemKind::Piano),
+            _ => StemKind::ALL.into_iter().find(|k| k.path() == p),
+        }
+    }
+}
+
+/// How trustworthy a separated stem is (M072): `bleed_db` is the fraction of the stem's energy (dB, <= 0) that lies
+/// in ERB bands where its siblings (the parent's other children; the other coarse stems for a coarse stem) are
+/// louder than it, i.e. energy that is likely leakage. `confidence` in 0..=1 combines low bleed (<= -20 dB → 1,
+/// 0 dB → 0) with presence (stem level >= -30 dB rel. mix → 1, <= -50 dB → 0, i.e. an absent instrument).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StemQuality {
+    pub bleed_db: f32,
+    pub confidence: f32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct StemTargets {
-    /// e.g. "htdemucs@4.1.0" or "umxhq@1.3.0".
+    /// e.g. "htdemucs@4.1.0", "umxhq@1.3.0" or "fine@0.49.1" (fine cascade).
     pub model: String,
+    /// The coarse layer (4 stems, or 6 for a 6-stem model). Diagnosis and masking work on these.
     pub stems: BTreeMap<StemKind, StemProfile>,
-    /// Reference's pairwise masking where it matters.
+    /// Reference's pairwise masking where it matters (coarse stems).
     pub masking: Vec<MaskingPair>,
+    /// Fine cascade stems (children of `stems`, see [`StemKind::parent`]); empty for a coarse separation.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fine: BTreeMap<StemKind, StemProfile>,
+    /// Parent → children the cascade actually produced (a failed child pass leaves its parent without an entry).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tree: BTreeMap<StemKind, Vec<StemKind>>,
+    /// Per-stem bleed / confidence (coarse and fine); empty in profiles from before M072.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub quality: BTreeMap<StemKind, StemQuality>,
+    /// Cascade passes that failed: pass id (e.g. "drums") → message. Their parents are kept as coarse stems.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub failed: BTreeMap<String, String>,
+}
+
+impl StemTargets {
+    /// The profile of any stem, coarse or fine.
+    pub fn get(&self, kind: StemKind) -> Option<&StemProfile> {
+        self.stems.get(&kind).or_else(|| self.fine.get(&kind))
+    }
+
+    /// Confidence of a stem (1.0 when the profile predates quality estimates; None when the stem is absent).
+    pub fn confidence(&self, kind: StemKind) -> Option<f32> {
+        self.get(kind)?;
+        Some(self.quality.get(&kind).map_or(1.0, |q| q.confidence))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -345,6 +478,7 @@ mod tests {
                     masker: StemKind::Guitar,
                     erb_msr_db: vec![0.0; N_ERB],
                 }],
+                ..Default::default()
             }),
             weights: MatchWeights::default(),
             applied_deltas: vec![DescriptorDelta {
@@ -373,5 +507,70 @@ mod tests {
         let mut p = sample_profile();
         p.tonal.third_oct_rel_db.pop();
         assert!(p.validate().is_err());
+    }
+
+    #[test]
+    fn stem_tree_relations() {
+        for k in StemKind::ALL {
+            assert_eq!(StemKind::from_path(k.path()), Some(k), "{k:?}");
+            assert_eq!(k.root().parent(), None);
+            if let Some(p) = k.parent() {
+                assert!(StemKind::COARSE.contains(&p));
+                assert!(p.children().contains(&k));
+                assert_eq!(k.path().split_once('/').unwrap().0, p.path());
+            }
+        }
+        assert_eq!(StemKind::from_path("guitar"), Some(StemKind::Guitar));
+        assert_eq!(StemKind::from_path("drums/ride"), None);
+        assert_eq!(StemKind::Drums.children().len(), 5);
+        assert_eq!(StemKind::Bass.children(), vec![]);
+    }
+
+    /// Profiles cached before M072 (no fine/tree/quality/failed keys) still load, and a coarse profile serializes
+    /// exactly as before (the new keys are omitted when empty).
+    #[test]
+    fn pre_m072_stem_targets_deserialize() {
+        let p = sample_profile();
+        let v = serde_json::to_value(&p).unwrap();
+        let st = v["stems"].as_object().unwrap();
+        let keys: Vec<&str> = st.keys().map(String::as_str).collect();
+        assert_eq!(keys, ["masking", "model", "stems"]);
+        let old = r#"{"model":"htdemucs@4.1.0","stems":{},"masking":[]}"#;
+        let t: StemTargets = serde_json::from_str(old).unwrap();
+        assert!(
+            t.fine.is_empty() && t.tree.is_empty() && t.quality.is_empty() && t.failed.is_empty()
+        );
+        let back: TargetProfile = serde_json::from_value(v).unwrap();
+        assert_eq!(back, p);
+    }
+
+    #[test]
+    fn fine_stem_targets_round_trip() {
+        let mut p = sample_profile();
+        let st = p.stems.as_mut().unwrap();
+        let sp = st.stems[&StemKind::Vocals].clone();
+        st.fine.insert(StemKind::LeadVocal, sp.clone());
+        st.fine.insert(StemKind::Kick, sp);
+        st.tree.insert(
+            StemKind::Vocals,
+            vec![StemKind::LeadVocal, StemKind::BackingVocal],
+        );
+        st.quality.insert(
+            StemKind::LeadVocal,
+            StemQuality {
+                bleed_db: -18.0,
+                confidence: 0.9,
+            },
+        );
+        st.failed.insert("drums".into(), "boom".into());
+        let s = serde_json::to_string(&p).unwrap();
+        assert!(s.contains("\"LeadVocal\"") && s.contains("\"failed\""));
+        let back: TargetProfile = serde_json::from_str(&s).unwrap();
+        assert_eq!(back, p);
+        let st = back.stems.unwrap();
+        assert_eq!(st.confidence(StemKind::LeadVocal), Some(0.9));
+        assert_eq!(st.confidence(StemKind::Kick), Some(1.0));
+        assert_eq!(st.confidence(StemKind::Snare), None);
+        assert!(st.get(StemKind::Vocals).is_some() && st.get(StemKind::Kick).is_some());
     }
 }

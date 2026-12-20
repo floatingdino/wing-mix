@@ -27,7 +27,11 @@ pub fn stem_family(kind: StemKind) -> &'static str {
         StemKind::Drums => "drums",
         StemKind::Bass => "bass",
         StemKind::Guitar => "guitar",
-        StemKind::Piano | StemKind::Other => "keys",
+        StemKind::Piano | StemKind::Other | StemKind::OtherRest => "keys",
+        StemKind::Kick | StemKind::Snare | StemKind::Toms | StemKind::HiHat | StemKind::Cymbals => {
+            "drums"
+        }
+        StemKind::LeadVocal | StemKind::BackingVocal => "vocal",
     }
 }
 

@@ -1,6 +1,12 @@
 //! [`StemSeparator`]: runs the sidecar (or hits the stem cache) and turns the separated stems into
 //! [`StemTargets`] for `mix-reference`'s [`StemTargetProvider`] hook.
+//!
+//! [`StemDepth::Fine`] (M072) runs the hierarchical cascade of `tools/stems/wingmix_stems/cascades.json` (embedded
+//! here at build time and sent inline, so the spec is part of the cache key): coarse stems land in
+//! `StemTargets.stems`, their children (kick, snare, lead vocal, guitar...) in `StemTargets.fine`, with the tree,
+//! failed child passes and a per-stem bleed/confidence estimate ([`stem_quality`]).
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -11,14 +17,15 @@ use mix_analysis::{
     ProfileBuilder,
 };
 use mix_core::bands::{N_BROAD, N_ERB};
-use mix_core::{Stat, StemKind, StemProfile, StemTargets, DB_FLOOR};
+use mix_core::{Stat, StemKind, StemProfile, StemQuality, StemTargets, DB_FLOOR};
 use mix_reference::{
     decode_bytes, resample, DecodedAudio, StemInput, StemTargetProvider, ANALYSIS_RATE,
 };
+use serde_json::Value;
 
 use crate::cache::{Entry, StemCache};
 use crate::client::{run_sidecar, timeout_for, Request, SidecarCommand, StemsError};
-use crate::install::installed_model;
+use crate::install::{installed_info, Profile};
 
 /// Demucs' native sample rate; the sidecar input is written at this rate.
 pub const SIDECAR_RATE: u32 = 44_100;
@@ -34,37 +41,134 @@ pub fn default_version(model: &str) -> &'static str {
     }
 }
 
+/// `tools/stems/wingmix_stems/cascades.json`, the cascade specs shared with the sidecar and install.sh.
+pub const CASCADES_JSON: &str = include_str!("../../../tools/stems/wingmix_stems/cascades.json");
+
+/// The named cascade spec from [`CASCADES_JSON`] (`"fine"`, `"fine-demucs"`).
+pub fn cascade_spec(name: &str) -> Option<Value> {
+    let all: Value = serde_json::from_str(CASCADES_JSON).ok()?;
+    (!name.starts_with('_'))
+        .then(|| all.get(name).cloned())
+        .flatten()
+}
+
+/// Names of the cascades in [`CASCADES_JSON`].
+pub fn cascade_names() -> Vec<String> {
+    serde_json::from_str::<serde_json::Map<String, Value>>(CASCADES_JSON)
+        .map(|m| m.keys().filter(|k| !k.starts_with('_')).cloned().collect())
+        .unwrap_or_default()
+}
+
+/// How finely to separate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StemDepth {
+    /// One model pass: vocals/drums/bass/other (or 6 stems).
+    #[default]
+    Coarse,
+    /// The hierarchical cascade (M072): coarse stems plus their children.
+    Fine,
+}
+
 #[derive(Clone, Debug)]
 pub struct StemConfig {
     pub command: SidecarCommand,
     /// Stem cache directory (e.g. `<state>/stems-cache`).
     pub cache_dir: std::path::PathBuf,
+    /// Coarse: the model ("htdemucs"...). Fine: the cascade name ("fine").
     pub model: String,
-    /// Version the sidecar must report; part of the cache key.
+    /// Version the sidecar must report (fine: for every pass); part of the cache key.
     pub version: String,
     /// "auto" | "cpu" | "mps".
     pub device: String,
-    /// Overrides the default `3 × duration + 60 s`.
+    /// Overrides the default `3 × duration + 60 s` (fine: `6 × duration + 120 s`).
     pub timeout: Option<Duration>,
+    pub depth: StemDepth,
+    /// Fine: the cascade spec sent to the sidecar (hashed into the cache key). None for coarse.
+    pub cascade: Option<Value>,
 }
 
 impl StemConfig {
-    /// The real uv sidecar for an installed state dir; `Err(reason)` when it is not installed (the caller then
-    /// proceeds without stems).
+    /// A coarse single-model config.
+    pub fn coarse(
+        command: SidecarCommand,
+        cache_dir: impl Into<std::path::PathBuf>,
+        model: &str,
+        version: &str,
+    ) -> Self {
+        StemConfig {
+            command,
+            cache_dir: cache_dir.into(),
+            model: model.into(),
+            version: version.into(),
+            device: "auto".into(),
+            timeout: None,
+            depth: StemDepth::Coarse,
+            cascade: None,
+        }
+    }
+
+    /// A fine-cascade config for a cascade of `cascades.json`; the pinned version is the spec's `version`.
+    pub fn fine(
+        command: SidecarCommand,
+        cache_dir: impl Into<std::path::PathBuf>,
+        cascade: &str,
+    ) -> Result<Self, String> {
+        let spec = cascade_spec(cascade).ok_or_else(|| {
+            format!(
+                "unknown cascade '{cascade}' (have: {})",
+                cascade_names().join(", ")
+            )
+        })?;
+        let version = spec
+            .get("version")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        Ok(StemConfig {
+            depth: StemDepth::Fine,
+            cascade: Some(spec),
+            ..StemConfig::coarse(command, cache_dir, cascade, &version)
+        })
+    }
+
+    /// The real uv sidecar for an installed state dir (coarse or fine per the installed profile); `Err(reason)`
+    /// when it is not installed (the caller then proceeds without stems).
     pub fn from_state_dir(state_dir: &Path) -> Result<Self, String> {
-        let model = installed_model(state_dir).ok_or_else(|| {
+        let info = installed_info(state_dir).ok_or_else(|| {
             format!(
                 "stems sidecar not installed in {} (run tools/stems/install.sh --approved)",
                 state_dir.display()
             )
         })?;
-        Ok(StemConfig {
-            command: SidecarCommand::uv(state_dir),
-            cache_dir: state_dir.join("stems-cache"),
-            version: default_version(&model).to_string(),
-            model,
-            device: "auto".into(),
-            timeout: None,
+        let cmd = SidecarCommand::uv(state_dir);
+        let cache = state_dir.join("stems-cache");
+        match info.profile {
+            Profile::Fine => StemConfig::fine(cmd, cache, &info.model),
+            Profile::Coarse => Ok(StemConfig::coarse(
+                cmd,
+                cache,
+                &info.model,
+                default_version(&info.model),
+            )),
+        }
+    }
+
+    /// The model component of the cache key: the model, or `<cascade>+<blake3(spec)[..12]>`.
+    pub fn cache_model(&self) -> String {
+        match &self.cascade {
+            Some(spec) if self.depth == StemDepth::Fine => {
+                let h = blake3::hash(spec.to_string().as_bytes()).to_hex();
+                format!("{}+{}", self.model, &h[..12])
+            }
+            _ => self.model.clone(),
+        }
+    }
+
+    /// The sidecar timeout for a track of `duration_s`.
+    pub fn timeout_for(&self, duration_s: f64) -> Duration {
+        self.timeout.unwrap_or_else(|| match self.depth {
+            StemDepth::Coarse => timeout_for(duration_s),
+            StemDepth::Fine => Duration::from_secs_f64(6.0 * duration_s.max(0.0) + 120.0),
         })
     }
 }
@@ -105,7 +209,7 @@ impl StemSeparator {
     /// Separates `audio` (any rate; resampled to 44.1 kHz for the sidecar) or returns the cached stems.
     pub fn separate(&self, audio: &DecodedAudio, blake3: &str) -> Result<Entry, StemsError> {
         let cache = StemCache::new(&self.cfg.cache_dir);
-        let key = StemCache::key(blake3, &self.cfg.model, &self.cfg.version);
+        let key = StemCache::key(blake3, &self.cfg.cache_model(), &self.cfg.version);
         if let Some(e) = cache.get(&key) {
             return Ok(e);
         }
@@ -113,12 +217,21 @@ impl StemSeparator {
         let r = self.run(audio, &scratch);
         match r {
             Ok(result) => {
-                if result.version != self.cfg.version {
+                let bad = std::iter::once(("result", &result.version))
+                    .chain(result.models.iter().map(|(k, m)| (k.as_str(), &m.version)))
+                    .find(|(_, v)| **v != self.cfg.version);
+                if let Some((what, v)) = bad {
                     let _ = std::fs::remove_dir_all(&scratch);
                     return Err(StemsError::Protocol(format!(
-                        "sidecar reports version {} but {} is pinned",
-                        result.version, self.cfg.version
+                        "sidecar reports version {v} ({what}) but {} is pinned",
+                        self.cfg.version
                     )));
+                }
+                if self.cfg.depth == StemDepth::Fine && result.tree.is_empty() {
+                    let _ = std::fs::remove_dir_all(&scratch);
+                    return Err(StemsError::Protocol(
+                        "fine cascade requested but the sidecar returned no tree (protocol 1 sidecar?)".into(),
+                    ));
                 }
                 let e = cache.commit(&key, &scratch, &result);
                 if e.is_err() {
@@ -148,11 +261,12 @@ impl StemSeparator {
             out_dir: out_dir.clone(),
             model: self.cfg.model.clone(),
             device: self.cfg.device.clone(),
+            cascade: match self.cfg.depth {
+                StemDepth::Fine => self.cfg.cascade.clone(),
+                StemDepth::Coarse => None,
+            },
         };
-        let timeout = self
-            .cfg
-            .timeout
-            .unwrap_or_else(|| timeout_for(audio.duration_s()));
+        let timeout = self.cfg.timeout_for(audio.duration_s());
         let mut report = |p: f32| {
             if let Some(f) = &self.progress {
                 f(p)
@@ -183,16 +297,72 @@ fn write_f32_wav(path: &Path, a: &DecodedAudio) -> Result<(), hound::Error> {
     w.finalize()
 }
 
-fn stem_kind(name: &str) -> Option<StemKind> {
-    Some(match name {
-        "vocals" => StemKind::Vocals,
-        "drums" => StemKind::Drums,
-        "bass" => StemKind::Bass,
-        "other" => StemKind::Other,
-        "guitar" => StemKind::Guitar,
-        "piano" => StemKind::Piano,
-        _ => return None,
-    })
+/// A sidecar stem name / tree path → (kind, is_fine). Coarse names have no '/'.
+fn stem_kind(name: &str) -> Option<(StemKind, bool)> {
+    Some((StemKind::from_path(name)?, name.contains('/')))
+}
+
+/// Bleed below which a stem counts as clean, and the presence range (level rel. mix) for [`stem_quality`].
+const CLEAN_BLEED_DB: f32 = -20.0;
+const PRESENT_DB: f32 = -30.0;
+const ABSENT_DB: f32 = -50.0;
+
+/// Long-term ERB band powers of a stem relative to the mix loudness (linear).
+fn band_power(p: &StemProfile) -> Vec<f64> {
+    p.erb_rel_db
+        .iter()
+        .map(|s| 10f64.powf(f64::from(s.p50 + p.level_rel_mix_db.p50) / 10.0))
+        .collect()
+}
+
+/// Bleed / confidence of `stem` given its siblings (see [`StemQuality`]).
+pub fn stem_quality(stem: &StemProfile, siblings: &[&StemProfile]) -> StemQuality {
+    let own = band_power(stem);
+    let others: Vec<Vec<f64>> = siblings.iter().map(|s| band_power(s)).collect();
+    let total: f64 = own.iter().sum();
+    let dominated: f64 = own
+        .iter()
+        .enumerate()
+        .filter(|&(b, &p)| others.iter().map(|o| o[b]).sum::<f64>() > p)
+        .map(|(_, p)| p)
+        .sum();
+    let bleed_db = if total > 0.0 && dominated > 0.0 {
+        ((10.0 * (dominated / total).log10()) as f32).max(LEVEL_FLOOR_DB)
+    } else {
+        LEVEL_FLOOR_DB
+    };
+    let clean = (bleed_db / CLEAN_BLEED_DB).clamp(0.0, 1.0);
+    let present =
+        ((stem.level_rel_mix_db.p50 - ABSENT_DB) / (PRESENT_DB - ABSENT_DB)).clamp(0.0, 1.0);
+    StemQuality {
+        bleed_db,
+        confidence: clean * present,
+    }
+}
+
+/// Fills `quality` for every coarse and fine stem: coarse stems against the other coarse stems, fine stems against
+/// their siblings under the same parent.
+pub fn fill_quality(t: &mut StemTargets) {
+    let mut q = BTreeMap::new();
+    for (k, p) in &t.stems {
+        let sib: Vec<&StemProfile> = t
+            .stems
+            .iter()
+            .filter(|(o, _)| *o != k)
+            .map(|(_, p)| p)
+            .collect();
+        q.insert(*k, stem_quality(p, &sib));
+    }
+    for (k, p) in &t.fine {
+        let sib: Vec<&StemProfile> = t
+            .fine
+            .iter()
+            .filter(|(o, _)| *o != k && o.parent() == k.parent())
+            .map(|(_, p)| p)
+            .collect();
+        q.insert(*k, stem_quality(p, &sib));
+    }
+    t.quality = q;
 }
 
 /// Loads a stem WAV at the analysis rate with the mix's channel count and length.
@@ -264,7 +434,7 @@ pub fn stem_profile(
 
 impl StemTargetProvider for StemSeparator {
     fn id(&self) -> String {
-        format!("stems-{}@{}", self.cfg.model, self.cfg.version)
+        format!("stems-{}@{}", self.cfg.cache_model(), self.cfg.version)
     }
 
     fn stem_targets(&self, input: &StemInput<'_>) -> Result<Option<StemTargets>, String> {
@@ -273,27 +443,56 @@ impl StemTargetProvider for StemSeparator {
             .map_err(|e| e.to_string())?;
         let cfg = AnalyserConfig::new(ANALYSIS_RATE, input.audio.channels);
         let range = input.focus.map(|s| (s.start_s, s.end_s));
-        let mut stems = std::collections::BTreeMap::new();
+        let mut stems = BTreeMap::new();
+        let mut fine = BTreeMap::new();
         for (name, path) in entry.stem_paths() {
-            let Some(kind) = stem_kind(&name) else {
+            let Some((kind, is_fine)) = stem_kind(&name) else {
                 continue;
             };
+            // Stems are loaded and analysed one at a time (bounded memory with ~15 fine stems).
             let audio = load_stem(&path, input.audio).map_err(|e| e.to_string())?;
             let a = analyse_buffer(&audio.samples, &cfg, &OfflineOptions::default())
                 .map_err(|e| e.to_string())?;
             if let Some(p) = stem_profile(input.analysis, &a, range) {
-                stems.insert(kind, p);
+                if is_fine {
+                    fine.insert(kind, p);
+                } else {
+                    stems.insert(kind, p);
+                }
             }
         }
         if stems.is_empty() {
             return Ok(None);
         }
+        let mut tree: BTreeMap<StemKind, Vec<StemKind>> = BTreeMap::new();
+        for (parent, kids) in &entry.meta.tree {
+            let Some(pk) = StemKind::from_path(parent) else {
+                continue; // the root ("") lists the coarse stems, already in `stems`
+            };
+            let mut ks: Vec<StemKind> = kids
+                .iter()
+                .filter_map(|c| StemKind::from_path(c))
+                .filter(|k| fine.contains_key(k))
+                .collect();
+            ks.sort();
+            ks.dedup();
+            if !ks.is_empty() {
+                tree.insert(pk, ks);
+            }
+        }
         let mut targets = StemTargets {
             model: format!("{}@{}", entry.meta.model, entry.meta.version),
             stems,
             masking: Vec::new(),
+            fine,
+            tree,
+            quality: BTreeMap::new(),
+            failed: entry.meta.failed.clone(),
         };
         targets.masking = stem_masking(&targets);
+        if !targets.fine.is_empty() || self.cfg.depth == StemDepth::Fine {
+            fill_quality(&mut targets);
+        }
         Ok(Some(targets))
     }
 }

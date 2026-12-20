@@ -2,10 +2,10 @@
 id: M072
 title: Fine stem separation cascade (drumsep, lead/backing vocals, guitar, keys)
 stage: S4
-status: todo
-owner: -
+status: review
+owner: agent-M072
 depends: []
-branch: -
+branch: task/M072
 model: opus
 ---
 
@@ -47,3 +47,42 @@ automated `--approved` install. Record the choice, the sources, sizes and weight
 - docs/research/stems-fine.md: model comparison + choice + licences. `make check` green.
 
 ## Log
+- 2026-12-20 agent-M072: started. Plan: StemKind fine variants + parent(); StemTargets gains `fine`, `tree`,
+  `quality` (bleed_db/confidence), `failed` (all serde-default, no schema bump); sidecar protocol 2 with a
+  `fine` cascade request (coarse stems kept on child failure); mock cascade; Rust client/cache/provider with
+  `StemDepth::{Coarse,Fine}`; install.sh `--profile fine`; docs/research/stems-fine.md.
+- 2026-12-20 agent-M072: sidecar cascade done (protocol 2): `wingmix_stems/cascades.json` (specs `fine`,
+  `fine-demucs`; single source for sidecar, install.sh, Rust), `cascade.py` (executor, grouping, level fix,
+  partial failure), `audioops.py`, `separator_backend.py` (audio-separator, untested without weights),
+  mock `run_pass`; stdlib tests `tools/stems/tests` (6 pass). Next: pyproject/install.sh, then Rust.
+- 2026-12-20 agent-M072: **review**. Model choice (docs/research/stems-fine.md): runner python-audio-separator
+  0.49.1 (MIT); cascade `fine` = BS-Roformer-SW 6-stem root (699.4 MB; regrouped to vocals/drums/bass/other with
+  other/{guitar,piano,rest}) → MDX23C DrumSep on drums (437.7 MB; kick/snare/toms/hh/ride+crash→cymbals) →
+  BS-Roformer karaoke frazer-becruily on vocals (204.4 MB; lead/backing). ≈1.34 GB weights + ~1 GB packages.
+  Fallback cascade `fine-demucs` (htdemucs_ft root + htdemucs_6s on other, same drum/karaoke passes, ≈1.03 GB).
+  Weight licences: none stated by the community authors (BS-Roformer-SW reported CC BY-NC-SA 4.0 by a third
+  party); Demucs "unclear"; local analysis use only, never bundled.
+  Files: tools/stems/{pyproject.toml (extras demucs|umx|fine + uv conflicts), install.sh (--profile fine,
+  --cascade, --dry-run without --approved lists URLs/sizes, --check prints profile)},
+  tools/stems/wingmix_stems/{cascades.json, cascade.py, audioops.py, separator_backend.py, mock_backend.py
+  (run_pass, WINGMIX_STEMS_MOCK_FAIL_PASS), protocol.py (protocol 2), __init__.py}, tools/stems/tests/
+  test_cascade.py; crates/mix-core/src/{profile.rs (StemKind fine variants + parent/root/children/path/from_path,
+  StemQuality, StemTargets fine/tree/quality/failed + get/confidence; tests), lib.rs};
+  crates/mix-stems/src/{client.rs (Request.cascade, SepResult tree/models/failed/passes, PassModel/PassReport),
+  cache.rs (meta tree/models/failed/passes), provider.rs (StemDepth, StemConfig::{coarse,fine,cache_model,
+  timeout_for}, embedded CASCADES_JSON, fine stem profiles, stem_quality/fill_quality), install.rs
+  (installed_info/Profile), lib.rs (StemsStatus::Partial)}, crates/mix-stems/tests/mock_sidecar.rs (+6 tests incl.
+  python_unit_tests runner); crates/mix-engine/src/diagnosis/{stem_masking.rs, synth.rs} (new kinds in matches);
+  StemTargets literals in mix-describe/mix-reference/mix-engine tests (`..Default::default()`);
+  apps/wing-mix-cli/src/main.rs (Partial status); docs/research/stems-fine.md.
+  How to test: `make check` (green, 3m18s incl. build); `cargo test -p mix-stems` (13 tests; fine ones < 8 s
+  each); `cd tools/stems && python3 -m unittest discover -s tests`; `tools/stems/install.sh --profile fine
+  --dry-run`. Nothing downloaded; separator_backend.py is untested without weights.
+  To run for real (needs the user's approval, ~2.3 GB): `tools/stems/install.sh --profile fine --approved`,
+  then `wing-mix-cli profile <ref> --stems` and check: output file naming `_(<Stem>)_` parsed, MPS works,
+  4-min song < 10 min (per-pass elapsed_s in `<state>/stems-cache/<key>/meta.json`), passes' `gain` ≈ 1.
+  Proposed follow-ups: (1) HUMAN-ACTIONS row for approving the fine download; (2) measure wall time / RSS and the
+  karaoke model choice on real references, swap via cascades.json if needed; (3) re-run failed child passes on a
+  later ingest instead of serving a partial cache entry forever (today: delete the entry); (4) GUI: show the stem
+  tree + confidence and a "fine stems" install toggle (M075); (5) AcousticGuitar/Keys kinds if an open model
+  appears; (6) per-window bleed (section-aware) instead of long-term spectra.

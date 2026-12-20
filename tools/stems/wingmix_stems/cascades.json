@@ -1,0 +1,120 @@
+{
+  "_comment": "Fine stem cascades (M072). Single source of truth for the sidecar (executes a cascade), install.sh (--profile fine: package pin + every weight URL/size for --dry-run) and mix-stems (embedded at build time; the spec is part of the stem cache key). Pass `outputs` map a model stem name to a tree path ('parent/child'); several model stems mapped to one path are summed. `group` builds a coarse stem as the sum of children (so a 6-stem root still yields the 4-stem coarse view). A pass whose `input` is a coarse stem runs after the root; if it fails, that coarse stem is kept and the failure is reported. See docs/research/stems-fine.md.",
+  "fine": {
+    "description": "BS-Roformer-SW 6-stem root (regrouped to vocals/drums/bass/other), MDX23C DrumSep on drums, BS-Roformer karaoke (lead/backing) on vocals",
+    "backend": "audio-separator",
+    "package": "audio-separator[cpu]==0.49.1",
+    "version": "0.49.1",
+    "passes": [
+      {
+        "id": "root",
+        "input": "mix",
+        "model": "BS-Roformer-SW.ckpt",
+        "weight": 0.55,
+        "outputs": {
+          "vocals": "vocals",
+          "drums": "drums",
+          "bass": "bass",
+          "guitar": "other/guitar",
+          "piano": "other/piano",
+          "other": "other/rest"
+        },
+        "group": {"other": ["other/guitar", "other/piano", "other/rest"]}
+      },
+      {
+        "id": "drums",
+        "input": "drums",
+        "model": "MDX23C-DrumSep-aufr33-jarredou.ckpt",
+        "weight": 0.3,
+        "outputs": {
+          "kick": "drums/kick",
+          "snare": "drums/snare",
+          "toms": "drums/toms",
+          "hh": "drums/hihat",
+          "ride": "drums/cymbals",
+          "crash": "drums/cymbals"
+        }
+      },
+      {
+        "id": "vocals",
+        "input": "vocals",
+        "model": "bs_roformer_karaoke_frazer_becruily.ckpt",
+        "weight": 0.15,
+        "outputs": {"vocals": "vocals/lead", "instrumental": "vocals/backing"}
+      }
+    ],
+    "files": [
+      {"name": "BS-Roformer-SW.ckpt", "url": "https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/BS-Roformer-SW.ckpt", "bytes": 699412152, "sha256": "24e7d35ee9c64415673d3fd33e06a67cac2c103c5df6267ba1576459c775916e"},
+      {"name": "BS-Roformer-SW.yaml", "url": "https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/BS-Roformer-SW.yaml", "bytes": 4653, "sha256": "b558996f1e25eb48798bd6502505a5de94c4f966d6edfb1a0420f06cc40b501a"},
+      {"name": "MDX23C-DrumSep-aufr33-jarredou.ckpt", "url": "https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/MDX23C-DrumSep-aufr33-jarredou.ckpt", "bytes": 437652699, "sha256": "d2a4aa53eb584d21eead358a4e66d1882ad182911be018f052b5da73be9096d0"},
+      {"name": "config_drumsep_mdx23c.yaml", "url": "https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/config_drumsep_mdx23c.yaml", "bytes": 2417},
+      {"name": "bs_roformer_karaoke_frazer_becruily.ckpt", "url": "https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/bs_roformer_karaoke_frazer_becruily.ckpt", "bytes": 204436907, "sha256": "eb90ee24c1154d83fbcfd27e96182f19e061557cc6e4746953125e08c29389f9"},
+      {"name": "config_bs_roformer_karaoke_frazer_becruily.yaml", "url": "https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/config_bs_roformer_karaoke_frazer_becruily.yaml", "bytes": 1903, "sha256": "1d3b58b473025183d0d3c91e7a444cb5f1418d9f34e8f46b8d2fb10d2cc8ab34"},
+      {"name": "download_checks.json", "url": "https://raw.githubusercontent.com/TRvlvr/application_data/main/filelists/download_checks.json", "bytes": 28267}
+    ]
+  },
+  "fine-demucs": {
+    "description": "Fallback with Meta-hosted Demucs weights only for root/other: htdemucs_ft root, htdemucs_6s on other (guitar/piano/rest), plus the same drum and karaoke passes",
+    "backend": "audio-separator",
+    "package": "audio-separator[cpu]==0.49.1",
+    "version": "0.49.1",
+    "passes": [
+      {
+        "id": "root",
+        "input": "mix",
+        "model": "htdemucs_ft.yaml",
+        "weight": 0.45,
+        "outputs": {"vocals": "vocals", "drums": "drums", "bass": "bass", "other": "other"}
+      },
+      {
+        "id": "other",
+        "input": "other",
+        "model": "htdemucs_6s.yaml",
+        "weight": 0.15,
+        "outputs": {
+          "guitar": "other/guitar",
+          "piano": "other/piano",
+          "other": "other/rest",
+          "vocals": "other/rest",
+          "drums": "other/rest",
+          "bass": "other/rest"
+        }
+      },
+      {
+        "id": "drums",
+        "input": "drums",
+        "model": "MDX23C-DrumSep-aufr33-jarredou.ckpt",
+        "weight": 0.25,
+        "outputs": {
+          "kick": "drums/kick",
+          "snare": "drums/snare",
+          "toms": "drums/toms",
+          "hh": "drums/hihat",
+          "ride": "drums/cymbals",
+          "crash": "drums/cymbals"
+        }
+      },
+      {
+        "id": "vocals",
+        "input": "vocals",
+        "model": "bs_roformer_karaoke_frazer_becruily.ckpt",
+        "weight": 0.15,
+        "outputs": {"vocals": "vocals/lead", "instrumental": "vocals/backing"}
+      }
+    ],
+    "files": [
+      {"name": "f7e0c4bc-ba3fe64a.th", "url": "https://dl.fbaipublicfiles.com/demucs/hybrid_transformer/f7e0c4bc-ba3fe64a.th", "bytes": 84141271},
+      {"name": "d12395a8-e57c48e6.th", "url": "https://dl.fbaipublicfiles.com/demucs/hybrid_transformer/d12395a8-e57c48e6.th", "bytes": 84141271},
+      {"name": "92cfc3b6-ef3bcb9c.th", "url": "https://dl.fbaipublicfiles.com/demucs/hybrid_transformer/92cfc3b6-ef3bcb9c.th", "bytes": 84141271},
+      {"name": "04573f0d-f3cf25b2.th", "url": "https://dl.fbaipublicfiles.com/demucs/hybrid_transformer/04573f0d-f3cf25b2.th", "bytes": 84141271},
+      {"name": "htdemucs_ft.yaml", "url": "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/htdemucs_ft.yaml", "bytes": 149},
+      {"name": "5c90dfd2-34c22ccb.th", "url": "https://dl.fbaipublicfiles.com/demucs/hybrid_transformer/5c90dfd2-34c22ccb.th", "bytes": 54996327},
+      {"name": "htdemucs_6s.yaml", "url": "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/htdemucs_6s.yaml", "bytes": 21},
+      {"name": "MDX23C-DrumSep-aufr33-jarredou.ckpt", "url": "https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/MDX23C-DrumSep-aufr33-jarredou.ckpt", "bytes": 437652699, "sha256": "d2a4aa53eb584d21eead358a4e66d1882ad182911be018f052b5da73be9096d0"},
+      {"name": "config_drumsep_mdx23c.yaml", "url": "https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/config_drumsep_mdx23c.yaml", "bytes": 2417},
+      {"name": "bs_roformer_karaoke_frazer_becruily.ckpt", "url": "https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/bs_roformer_karaoke_frazer_becruily.ckpt", "bytes": 204436907, "sha256": "eb90ee24c1154d83fbcfd27e96182f19e061557cc6e4746953125e08c29389f9"},
+      {"name": "config_bs_roformer_karaoke_frazer_becruily.yaml", "url": "https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/config_bs_roformer_karaoke_frazer_becruily.yaml", "bytes": 1903, "sha256": "1d3b58b473025183d0d3c91e7a444cb5f1418d9f34e8f46b8d2fb10d2cc8ab34"},
+      {"name": "download_checks.json", "url": "https://raw.githubusercontent.com/TRvlvr/application_data/main/filelists/download_checks.json", "bytes": 28267}
+    ]
+  }
+}
