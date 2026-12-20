@@ -2,10 +2,10 @@
 id: M074
 title: Per-channel setup feedback engine (reference stems vs the user's channels)
 stage: S4
-status: todo
-owner: -
+status: in_progress
+owner: agent-M074
 depends: [M072, M073]
-branch: -
+branch: task/M074
 model: opus
 ---
 
@@ -40,3 +40,8 @@ or **advisory** (drum tuning, amp drive, mic choice/placement: needs a human).
 - Docs: docs/setup-feedback.md (what is measured, thresholds, how to read the report). `make check` green.
 
 ## Log
+- 2026-12-20 agent-M074: started. Plan: serialisable measurement summary types in `mix_core::setup` (built by
+  `mix_setup::summary`), reference fine/coarse stem summaries computed by mix-stems' provider and stored in
+  `StemTargets.setup` (cached with the profile, keyed like the stems cache), engine module `mix_engine::setup`
+  (`SetupInput` → `SetupReport { channels, fx, notes }` with stable item ids; actuatable items remit-checked into
+  optional `PlannedMove`s, `Controller::queue_setup`), docs/setup-feedback.md.
