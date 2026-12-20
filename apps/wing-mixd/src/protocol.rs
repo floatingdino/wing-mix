@@ -155,7 +155,8 @@ pub enum Request {
     SetupGet,
     /// M075: hide (or, with `dismissed: false`, show again) one item; persisted per console + scene.
     SetupDismiss {
-        id: String,
+        /// The item id (`setup:input.13:lowcut`; `id` is the request id, hence `item`).
+        item: String,
         #[serde(default = "yes")]
         dismissed: bool,
     },

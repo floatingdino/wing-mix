@@ -1332,7 +1332,17 @@ fn split_moves(
     input: &PlanInput<'_>,
     cfg: &PlanConfig,
 ) -> Vec<(usize, PlannedMove)> {
-    let Some(sc) = cfg.safety.as_ref() else {
+    split_moves_in(moves, input.state, &input.remit, cfg.safety.as_ref())
+}
+
+/// [`split_moves`] without a full [`PlanInput`] (setup feedback applies its items through it too).
+pub(crate) fn split_moves_in(
+    moves: Vec<(usize, PlannedMove)>,
+    state: &ConsoleState,
+    remit: &Remit<'_>,
+    safety: Option<&SafetyConfig>,
+) -> Vec<(usize, PlannedMove)> {
+    let Some(sc) = safety else {
         return moves;
     };
     let mut out = Vec::new();
@@ -1340,7 +1350,7 @@ fn split_moves(
         let mut n = 1usize;
         for c in &m.action.changes {
             let (Some(spec), Some(a), Some(b)) = (
-                input.state.spec(&c.param),
+                state.spec(&c.param),
                 c.from.as_ref().and_then(Value::as_f64),
                 c.to.as_f64(),
             ) else {
@@ -1349,13 +1359,7 @@ fn split_moves(
             let mut req = WriteRequest::new(c.param.clone(), spec.class);
             req.from = c.from.clone();
             req.to = Some(c.to.clone());
-            let coupled = evaluate(
-                input.remit.policy,
-                input.remit.ctx,
-                input.remit.session,
-                &req,
-            )
-            .coupled;
+            let coupled = evaluate(remit.policy, remit.ctx, remit.session, &req).coupled;
             if let Some(lim) = sc.move_limit_db(spec, coupled) {
                 if b - a > lim + 1e-9 && lim > 0.0 {
                     n = n.max(((b - a) / lim - 1e-9).ceil() as usize);
@@ -1376,15 +1380,13 @@ fn split_moves(
             let mut part = m.clone();
             for (i, c) in part.action.changes.iter_mut().enumerate() {
                 // only the limited gains are spread over the parts; frequency, Q, switches go with the first
-                let limited = input
-                    .state
+                let limited = state
                     .spec(&c.param)
                     .is_some_and(|sp| sc.move_limit_db(sp, false).is_some());
                 let to = match (c.from.as_ref().and_then(Value::as_f64), c.to.as_f64()) {
                     (Some(a), Some(b)) if limited && matches!(c.to, Value::Float(_)) && k < n => {
                         let x = a + (b - a) * k as f64 / n as f64;
-                        input
-                            .state
+                        state
                             .coerce(&c.param, Value::Float(x))
                             .unwrap_or(Value::Float(x))
                     }
@@ -1402,7 +1404,7 @@ fn split_moves(
             }
             part.action.label = format!(
                 "{} ({k}/{n})",
-                describe_changes_in(&part.action.changes, &m.action.changes, input.state)
+                describe_changes_in(&part.action.changes, &m.action.changes, state)
             );
             part.cost = m.cost / n as f64;
             out.push((ph, part));

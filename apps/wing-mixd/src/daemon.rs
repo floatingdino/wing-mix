@@ -691,7 +691,7 @@ impl Daemon {
                 wait,
             } => return self.setup_compute(capture_s, tempo_bpm, wait, reply),
             Request::SetupGet => self.setup_get(),
-            Request::SetupDismiss { id, dismissed } => self.setup_dismiss(&id, dismissed),
+            Request::SetupDismiss { item, dismissed } => self.setup_dismiss(&item, dismissed),
             Request::SetupApply { ids, confirm } => self.setup_apply(ids, confirm),
             Request::SetupSeparate { wait } => return self.setup_separate(wait, reply),
             Request::Subscribe => Err("subscribe is only available on a socket connection".into()),

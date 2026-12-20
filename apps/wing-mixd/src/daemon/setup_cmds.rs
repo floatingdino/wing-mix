@@ -332,7 +332,9 @@ impl Daemon {
             }
         }
         let refs: Vec<&str> = chosen.iter().map(String::as_str).collect();
-        let moves = c.report.moves(Some(&refs));
+        let console = self.console.as_ref().ok_or("console disconnected")?;
+        let roles = self.roles.roles(&console.role_key());
+        let moves = setup::apply_moves(&c.report, &refs, &*console.surface, &self.policy, &roles)?;
         if moves.is_empty() {
             return Err(format!(
                 "nothing to apply: {}",
@@ -394,7 +396,12 @@ impl Daemon {
             }
             "direct"
         };
-        let queued: Vec<String> = moves.iter().map(|m| m.problem.clone()).collect();
+        let mut queued: Vec<String> = Vec::new();
+        for m in &moves {
+            if !queued.contains(&m.problem) {
+                queued.push(m.problem.clone());
+            }
+        }
         if let Some(c) = &mut self.setup.last {
             c.applied.extend(queued.iter().cloned());
         }

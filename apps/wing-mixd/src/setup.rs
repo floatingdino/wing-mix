@@ -44,6 +44,8 @@ pub const FINE_INSTALL: &str = "tools/stems/install.sh --profile fine --approved
 /// Test hook: when set to the `tools/stems` directory, stems run through the stdlib mock sidecar
 /// (`WINGMIX_STEMS_BACKEND=mock`, the fine cascade, no weights) instead of the installed uv sidecar.
 pub const MOCK_ENV: &str = "WINGMIX_STEMS_MOCK_DIR";
+/// With [`MOCK_ENV`]: `coarse` runs the 4-stem mock (fast), anything else the fine cascade.
+pub const MOCK_PROFILE_ENV: &str = "WINGMIX_STEMS_MOCK_PROFILE";
 
 /// The stem separation config for `state_dir`: the installed sidecar (fine or coarse per the install marker), or
 /// the mock sidecar when [`MOCK_ENV`] is set. `Err(reason)`: not installed.
@@ -52,7 +54,12 @@ pub fn stem_config(state_dir: &Path) -> Result<StemConfig, String> {
         let cmd = SidecarCommand::custom("python3", vec!["-m".into(), "wingmix_stems".into()])
             .with_cwd(PathBuf::from(dir))
             .with_env("WINGMIX_STEMS_BACKEND", "mock");
-        let mut c = StemConfig::fine(cmd, state_dir.join("stems-cache"), "fine")?;
+        let cache = state_dir.join("stems-cache");
+        let mut c = if std::env::var(MOCK_PROFILE_ENV).is_ok_and(|v| v == "coarse") {
+            StemConfig::coarse(cmd, cache, "htdemucs", "mock-1")
+        } else {
+            StemConfig::fine(cmd, cache, "fine")?
+        };
         c.version = "mock-1".into();
         c.timeout = Some(std::time::Duration::from_secs(120));
         return Ok(c);
@@ -63,8 +70,9 @@ pub fn stem_config(state_dir: &Path) -> Result<StemConfig, String> {
 /// What stem separation the machine offers (`setup_get.stems`, `status.setup.stems`).
 pub fn stems_info(state_dir: &Path) -> Value {
     if std::env::var_os(MOCK_ENV).is_some() {
-        return json!({"installed": true, "profile": "fine", "fine": true, "model": "mock", "mock": true,
-            "install": FINE_INSTALL});
+        let fine = std::env::var(MOCK_PROFILE_ENV).map_or(true, |v| v != "coarse");
+        return json!({"installed": true, "profile": if fine { "fine" } else { "coarse" }, "fine": fine,
+            "model": "mock", "mock": true, "install": FINE_INSTALL});
     }
     match installed_info(state_dir) {
         Some(i) => {
@@ -183,6 +191,30 @@ pub fn assemble(
         },
         kb,
         cfg,
+    ))
+}
+
+/// The planner moves for the chosen items, split within the safety per-move gain limits (the form the gate takes).
+pub fn apply_moves(
+    report: &SetupReport,
+    ids: &[&str],
+    surface: &dyn Surface,
+    policy: &Policy,
+    roles: &BTreeMap<StripId, Role>,
+) -> Result<Vec<mix_engine::plan::PlannedMove>, String> {
+    let state = ConsoleState::capture(surface).map_err(|e| format!("console state: {e}"))?;
+    let ctx = remit_context(policy, surface, roles).map_err(|e| format!("remit: {e}"))?;
+    let session = RemitSession::default();
+    let remit = Remit {
+        policy,
+        ctx: &ctx,
+        session: &session,
+    };
+    Ok(report.moves_within_limits(
+        Some(ids),
+        &state,
+        &remit,
+        &mix_actuator::SafetyConfig::default(),
     ))
 }
 
