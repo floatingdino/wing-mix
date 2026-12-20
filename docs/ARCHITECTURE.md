@@ -109,6 +109,12 @@ mode plans small fader/EQ steps (<= 1.5 dB) from a diagnosis at 0.35 x the toler
 objective and kept only when the measured improvement holds; suggestions list near misses (what was held back and
 why). Console configuration (solo mode, RTA source) never counts as an engineer move, and section changes have
 24 s of hysteresis.
+**Setup feedback** (M074, `mix_engine::setup`, docs/setup-feedback.md): each channel measured in isolation (tap or
+solo capture) is compared with the matching reference stem (fine first, coarse fallback at lower confidence; the
+reference measurements live in `StemTargets.setup`, computed and cached by mix-stems) into a report of per-channel
+and per-FX-slot items with stable ids: drum tuning/damping, trim, low cut, EQ, compressor, gate, drive, reverb and
+delay. Instrument/amp/patch changes are advisory; console changes are remit-checked like planner moves and, when
+applied, queued into the controller (`queue_setup`) to run through the normal closed loop.
 
 ## Closed-loop verification without hardware
 `mix-sim` drives the real wing-simulator DSP offline (multitrack fixtures + scene → render), so the full loop

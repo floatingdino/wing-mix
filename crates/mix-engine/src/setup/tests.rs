@@ -169,7 +169,7 @@ fn console(k: &Knobs) -> Console {
             send(sid("main", 1), true, 0.0),
         ];
         if n == KICK && k.kick_no_sends {
-            s.sends.truncate(0);
+            s.sends.clear();
             s.sends.push(send(sid("main", 1), true, 0.0));
         }
         strips.push(s);
@@ -1350,7 +1350,12 @@ fn reverb_send_level_and_missing_reverb() {
         CaptureTap::Processed,
         melodic("electric_guitar", 0.3),
     );
-    let r = run(&c, Some(&t), &[gtr.clone()], &SetupConfig::default());
+    let r = run(
+        &c,
+        Some(&t),
+        std::slice::from_ref(&gtr),
+        &SetupConfig::default(),
+    );
     let m = r.item("setup:input.3:reverb.missing").expect("missing");
     assert_eq!(change(m, "send/bus.1/on"), Some(&Value::Bool(true)));
     let Actuation::Actuatable {

@@ -447,6 +447,7 @@ fn shared(g: &Group<'_>, spread: bool) -> (String, f32) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn fx_item(
     ctx: &Ctx<'_>,
     slot: &StripId,
