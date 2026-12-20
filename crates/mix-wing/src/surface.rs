@@ -708,6 +708,11 @@ fn dispatch(
             }
             if map::is_model_selector(id) {
                 if let Some((strip, block)) = map::remap_block_name(id) {
+                    // M077: the mirror store's change hook fires inside `store_raw`, *before* the store
+                    // re-points the block's slot descriptors at the new model (`activate_model`). The reader
+                    // (and `write`) hold the apply lock across the whole apply, so taking it here waits for
+                    // the switch to finish: a subscriber that sees `ParamsRemapped` then reads the new params.
+                    drop(c.write_guard());
                     let mut model = String::new();
                     let _ = st.format_token(id, &mut model);
                     events.push(SurfaceEvent::ParamsRemapped {
