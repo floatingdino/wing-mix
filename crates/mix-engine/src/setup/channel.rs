@@ -69,6 +69,16 @@ pub(super) fn advise(
     if allowed.drive && inst.has_drive() {
         drive(c, stem, factor, &mut adv);
     }
+    // a compressor change reshapes the long-term spectrum (heavy compression lifts quiet notes and the body):
+    // EQ items are judged with today's dynamics, so they count for less until it has been applied
+    if adv.items.iter().any(|i| i.kind == AdviceKind::Compressor) {
+        for i in adv.items.iter_mut().filter(|i| i.kind == AdviceKind::Eq) {
+            i.confidence *= 0.7;
+            i.detail.push_str(
+                "; measured with the current compression: re-check after the compressor change",
+            );
+        }
+    }
     if allowed.space {
         wants.push(Want {
             strip: c.strip.clone(),
@@ -417,7 +427,9 @@ fn tone(
     let mut proposed_cut: Option<Band> = None;
     if let Some(fc) = fc {
         let excess = low_share_db(&y, fc) - low_share_db(&r.ltas_db, fc);
-        let rec = (fc * 0.8).clamp(20.0, 400.0);
+        // well below the reference's corner (the corner is where its content starts, not where its filter sat):
+        // enough to clear rumble/proximity, never into the body
+        let rec = (fc * 0.6).clamp(20.0, 250.0);
         let cur = set.lowcut;
         let ev = vec![
             Evidence::num(
@@ -523,7 +535,14 @@ fn tone(
                 as f32
         })
         .collect();
-    let diff: Vec<f32> = r.ltas_db.iter().zip(&y).map(|(a, b)| a - b).collect();
+    // level-match over the compared range (fader, makeup and energy outside the range, e.g. rumble, drop out)
+    let raw: Vec<f32> = r.ltas_db.iter().zip(&y).map(|(a, b)| a - b).collect();
+    let wsum: f32 = w.iter().sum();
+    if wsum < 6.0 {
+        return;
+    }
+    let off = raw.iter().zip(&w).map(|(d, w)| d * w).sum::<f32>() / wsum;
+    let diff: Vec<f32> = raw.iter().map(|d| d - off).collect();
     let opts = EqFitOptions {
         fs: FS,
         max_peaks: 3,

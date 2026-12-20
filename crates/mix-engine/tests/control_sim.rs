@@ -791,3 +791,64 @@ fn conditional_moves_wait_for_confirmation() {
     assert!(moved, "confirmed fader move never ran");
     assert!(r.count(|e| matches!(e, ControlEvent::Confirmed { .. })) == 1);
 }
+
+// -------------------------------------------------------------------------------------------------------------
+// M074: applied setup-feedback items
+
+fn setup_move(param: &str, from: f64, to: f64) -> mix_engine::plan::PlannedMove {
+    use mix_core::action::{Action, ParamChange};
+    let mut c = ParamChange::new(ParamId::new(param), Value::Float(to));
+    c.from = Some(Value::Float(from));
+    mix_engine::plan::PlannedMove {
+        action: Action::new(format!("{param} {from} -> {to}")).with(c),
+        strip: mix_core::ids::StripId::parse(param.split('/').next().unwrap()).unwrap(),
+        phase: "cleanup_filter".into(),
+        problem: "setup:input.13:lowcut".into(),
+        rules: vec!["setup feedback (M074)".into()],
+        why: "low cut".into(),
+        explanation: "low cut".into(),
+        predicted: Default::default(),
+        cost: 0.0,
+        benefit: 0.6,
+        needs_confirmation: Vec::new(),
+        refinement: false,
+    }
+}
+
+/// A queued setup item is suggested first in suggest mode even on a matched mix (no predicted gain needed), and
+/// writes nothing.
+#[test]
+fn queued_setup_item_is_suggested_first() {
+    let fx = fixture();
+    let mut r = rig(&fx.pair.reference, config(Mode::Suggest));
+    r.ctl.queue_setup(vec![setup_move(
+        "input.13/filter/lowcut.freq",
+        100.0,
+        120.0,
+    )]);
+    assert_eq!(r.ctl.queued_setup().len(), 1);
+    let got = r.run_until(2.5 * SECONDS, |r| {
+        r.log
+            .iter()
+            .any(|(_, e)| matches!(e, ControlEvent::Suggested { .. }))
+    });
+    assert!(got, "no plan");
+    let moves = r
+        .log
+        .iter()
+        .find_map(|(_, e)| match e {
+            ControlEvent::Suggested { moves, .. } => Some(moves.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(moves[0].problem, "setup:input.13:lowcut", "{moves:#?}");
+    assert!(r.ctl.queued_setup().is_empty());
+    assert!(r.log.iter().any(|(_, e)| matches!(
+        e,
+        ControlEvent::Planned {
+            reason: PlanReason::Setup,
+            ..
+        }
+    )));
+    assert!(r.actuator.write_log().is_empty());
+}
