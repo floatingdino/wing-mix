@@ -378,8 +378,8 @@ impl SetupReport {
         remit: &Remit<'_>,
         safety: &mix_actuator::SafetyConfig,
     ) -> Vec<PlannedMove> {
-        let moves = self.moves(ids).into_iter().enumerate().map(|(i, m)| (i, m));
-        crate::plan::split_moves_in(moves.collect(), state, remit, Some(safety))
+        let moves: Vec<(usize, PlannedMove)> = self.moves(ids).into_iter().enumerate().collect();
+        crate::plan::split_moves_in(moves, state, remit, Some(safety))
             .into_iter()
             .map(|x| x.1)
             .collect()

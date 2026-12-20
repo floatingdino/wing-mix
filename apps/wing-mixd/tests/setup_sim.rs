@@ -209,9 +209,17 @@ fn setup_flow(stems: Option<&str>) {
     let tree = g["stem_tree"]["stems"].as_array().unwrap();
     assert_eq!(g["stem_tree"]["depth"], stems.unwrap());
     assert!(tree.len() >= 4, "{tree:?}");
-    assert!(tree.iter().all(|s| s["measured"] == true && s["confidence"].is_number()), "{tree:?}");
+    assert!(
+        tree.iter()
+            .all(|s| s["measured"] == true && s["confidence"].is_number()),
+        "{tree:?}"
+    );
     if stems == Some("fine") {
-        assert!(tree.iter().any(|s| s["stem"] == "Kick" && s["parent"] == "Drums"), "{tree:?}");
+        assert!(
+            tree.iter()
+                .any(|s| s["stem"] == "Kick" && s["parent"] == "Drums"),
+            "{tree:?}"
+        );
     }
     let rep = d.req(json!({"cmd": "setup_compute", "capture_s": 4, "wait": true}));
     assert!(rep["channels"].as_array().unwrap().len() >= 8, "{rep}");

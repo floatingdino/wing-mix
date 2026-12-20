@@ -284,7 +284,7 @@ struct ItemRow: View {
                 }
             }
             if let l = item.limited {
-                Text("Limited to a smaller step: \(l). Apply again once it has settled.").font(.caption).foregroundStyle(.orange)
+                Text("Limited: \(l)").font(.caption).foregroundStyle(.orange)
             }
         }
         .padding(8)
