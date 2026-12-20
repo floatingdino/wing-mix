@@ -2,7 +2,7 @@
 id: M072
 title: Fine stem separation cascade (drumsep, lead/backing vocals, guitar, keys)
 stage: S4
-status: review
+status: done
 owner: agent-M072
 depends: []
 branch: task/M072
