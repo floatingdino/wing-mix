@@ -4,7 +4,7 @@ import Observation
 import WingMixCore
 
 enum Screen: String, CaseIterable, Identifiable {
-    case target = "Target", listen = "Listen", remit = "Remit", live = "Live"
+    case target = "Target", listen = "Listen", remit = "Remit", live = "Live", setup = "Setup"
     var id: String { rawValue }
     var symbol: String {
         switch self {
@@ -12,6 +12,7 @@ enum Screen: String, CaseIterable, Identifiable {
         case .listen: "waveform"
         case .remit: "checklist"
         case .live: "chart.xyaxis.line"
+        case .setup: "tuningfork"
         }
     }
 }
@@ -108,6 +109,19 @@ final class AppModel {
     // Live
     var mode: MixMode = .observe
 
+    // Setup feedback (M075)
+    var setup: SetupState?
+    var setupFilter = SetupFilter()
+    /// Seconds of strip audio captured for a report.
+    var captureSeconds = 8.0
+    /// The explanation under "Separate finely" when the fine profile is not installed.
+    var showSeparateHelp = false
+    /// Items waiting for the user to confirm the remit confirmations they need.
+    var pendingSetupApply: [String] = []
+    var pendingSetupKeys: [String] = []
+    /// Result line of the last Apply.
+    var lastSetupApply = ""
+
     // Mix slots (M064)
     var slots: SlotList?
     var lastRecall: SlotRecall?
@@ -126,6 +140,8 @@ final class AppModel {
     }
 
     var isConnectedToConsole: Bool { status?.console != nil }
+    /// Apply needs a console and an input (the daemon opens the actuator session itself).
+    var sessionOrConsoleReady: Bool { status?.console != nil && status?.input != nil }
     var sessionRunning: Bool { status?.session?.running ?? false }
     var stopped: Bool { snapshot?.session?.stopped ?? status?.session?.stopped ?? false }
     var loading: DaemonStatus.Loading? { status?.loading }
@@ -254,6 +270,7 @@ final class AppModel {
                 if let m = snapshot?.mode, let mm = MixMode(rawValue: m), mm != mode { mode = mm }
                 if let info = snapshot?.target?.info { targetInfo = info }
                 if screen == .live || frozenSnapshot != nil { await refreshSlots() }
+                if screen == .setup || status?.setup?.state == "running" { await refreshSetup() }
             } else {
                 snapshot = nil
                 names = StripNames()
@@ -393,6 +410,56 @@ final class AppModel {
     func diffSlots() async {
         guard !diffA.isEmpty else { return }
         slotDiff = await fetch(SlotDiff.self, "slot_diff", ["a": .string(diffA), "b": .string(diffB)])
+    }
+
+    // Setup feedback (M075)
+
+    var separateAdvice: SeparateAdvice { SetupLogic.separateAdvice(setup?.stems ?? status?.setup?.stems) }
+
+    func refreshSetup() async {
+        if let st = try? await client.call(SetupState.self, "setup_get") { setup = st }
+    }
+
+    /// Measure the strips' audio now and compute the report (a background job; progress comes with `setup_get`).
+    func computeSetup() async {
+        if await send("setup_compute", ["capture_s": .number(captureSeconds)]) != nil { lastSetupApply = "" }
+        await refreshSetup()
+        await refreshStatus()
+    }
+
+    func dismissSetup(_ id: String, _ dismissed: Bool = true) async {
+        await send("setup_dismiss", ["item": .string(id), "dismissed": .bool(dismissed)])
+        await refreshSetup()
+    }
+
+    /// Apply items. Items that need remit confirmations ask first (`pendingSetupApply`).
+    func applySetup(_ ids: [String], confirm: Bool = false) async {
+        let args = SetupLogic.applyArgs(ids, in: setup?.report, confirm: confirm)
+        guard args["ids"]?.array?.isEmpty == false else { return }
+        guard let r = await send("setup_apply", args) else { return }
+        if r["applied"]?.bool == false {
+            pendingSetupApply = args["ids"]?.array?.compactMap(\.string) ?? []
+            pendingSetupKeys = r["needs_confirmation"]?.array?.compactMap(\.string) ?? []
+        } else {
+            pendingSetupApply = []
+            pendingSetupKeys = []
+            let n = r["queued"]?.array?.count ?? 0
+            lastSetupApply = "Applied \(n) item\(n == 1 ? "" : "s"): " + (r["note"]?.string ?? "")
+        }
+        await refreshSetup()
+        await refreshStatus()
+    }
+
+    /// "Separate finely": re-load the reference with stems when the fine profile is installed, else explain.
+    func separateFinely() async {
+        switch separateAdvice {
+        case .run:
+            showSeparateHelp = false
+            await send("setup_separate", timeout: 60)
+            await refreshStatus()
+        case .install:
+            showSeparateHelp = true
+        }
     }
 
     // Target

@@ -337,6 +337,20 @@ let daemonExists = FileManager.default.isExecutableFile(atPath: daemonBinary.pat
         #expect(restored == before)
         #expect(restored.console?.kind == "sim")
 
+        // setup feedback (M075): idle, "Separate finely" explains the install, a compute job fills the report
+        let idle = try await client.call(SetupState.self, "setup_get")
+        #expect(idle.state == "idle" && idle.report == nil && idle.stems?.installed == false)
+        #expect(SetupLogic.separateAdvice(idle.stems) != .run)
+        var separateError = ""
+        do { _ = try await client.request("setup_separate") } catch { separateError = "\(error)" }
+        #expect(separateError.contains("tools/stems/install.sh --profile fine --approved"), "\(separateError)")
+        let computed = try await client.call(SetupReport.self, "setup_compute", ["capture_s": 2, "wait": true], timeout: 60)
+        #expect(computed.depth == "none" && computed.channels.count >= 8 && computed.channels.allSatisfy { $0.source != nil || !$0.name.isEmpty })
+        let done = try await client.call(SetupState.self, "setup_get")
+        #expect(done.state == "done" && done.report?.counts?.channels == computed.channels.count)
+        let st2 = try await client.call(DaemonStatus.self, "status")
+        #expect(st2.setup?.state == "done" && st2.setup?.stems?.installed == false)
+
         // no session yet: STOP and PANIC are refused with a message, not a hang
         await #expect(throws: ControlError.daemon("no session: nothing to stop")) { try await client.request("STOP") }
 
@@ -499,5 +513,105 @@ let daemonExists = FileManager.default.isExecutableFile(atPath: daemonBinary.pat
         """#.utf8))
         #expect(d.byStrip.map(\.strip) == ["input.1", "input.2"])
         #expect(d.byStrip[0].rows.count == 2 && d.params[0].a?.text == "-6.0" && d.params[2].b == nil)
+    }
+}
+
+@Suite struct SetupFeedbackTests {
+    func state() throws -> SetupState {
+        try Wire.decoder.decode(SetupState.self, from: fixture("setup-get-reply.json"))
+    }
+
+    @Test func `decodes setup_get with the report, stem tree and stem availability`() throws {
+        let s = try state()
+        #expect(s.state == "done" && !s.isRunning && s.stale == false)
+        #expect(s.stems?.fine == true && s.stems?.installed == true)
+        let r = try #require(s.report)
+        #expect(r.depth == "fine" && r.channels.map(\.name) == ["KICK", "VOX"] && r.fx.count == 1)
+        #expect(r.counts?.open == 4 && r.counts?.actuatable == 2 && r.notes.count == 2)
+        #expect(r.allItems.count == 5)
+        let kick = try #require(r.channels.first)
+        #expect(kick.stem?.label == "Kick" && kick.roleText == "kick")
+        #expect(r.channels[1].stem?.label == "Vocals (coarse parent)" && r.channels[1].roleText == "lead vocal")
+        #expect(r.item("setup:input.13:lowcut")?.limited == "3 of 6 dB")
+        #expect(r.item("setup:nope") == nil)
+    }
+
+    @Test func `items know their group, whether they can be applied and why not`() throws {
+        let r = try #require(try state().report)
+        let tuning = try #require(r.item("setup:input.1:tuning"))
+        #expect(tuning.group == .tuning && !tuning.isActuatable && tuning.advisoryReason == "the drum's pitch is set with the drum key")
+        #expect(tuning.evidence[0].line == "fundamental: reference 52 Hz (G#1), yours 61.0 Hz")
+        let trim = try #require(r.item("setup:input.1:trim"))
+        #expect(trim.group == .gain && trim.isActuatable && trim.applied && trim.evidence[0].line == "peak: reference -, yours -3.0 dBFS")
+        #expect(r.item("setup:input.13:lowcut")?.group == .strip)
+        #expect(r.item("setup:input.13:lowcut")?.needsConfirmation == ["rule.lowcut"])
+        #expect(r.item("setup:input.13:drive")?.group == .drive)
+        #expect(r.item("setup:fx.1:reverb.decay")?.group == .fx)
+        #expect(r.item("setup:input.1:trim")?.confidencePercent == 100)
+    }
+
+    @Test func `channel cards group by kind in display order and honour the filters`() throws {
+        let r = try #require(try state().report)
+        let kick = r.channels[0]
+        #expect(kick.grouped(SetupFilter()).map(\.group) == [.tuning, .gain])
+        #expect(kick.grouped(SetupFilter(onlyActuatable: true)).map(\.group) == [.gain])
+        let vox = r.channels[1]
+        // the dismissed drive item is hidden until asked for
+        #expect(vox.grouped(SetupFilter()).map(\.group) == [.strip])
+        #expect(vox.grouped(SetupFilter(showDismissed: true)).map(\.group) == [.strip, .drive])
+    }
+
+    @Test func `stem tree rows nest fine stems under their coarse parent and list matched channels`() throws {
+        let s = try state()
+        let tree = try #require(s.stemTree)
+        #expect(tree.rows.map { "\($0.depth):\($0.node.stem)" } == ["0:Vocals", "1:LeadVocal", "0:Drums", "1:Kick", "1:HiHat"])
+        #expect(tree.rows[4].node.title == "Hi-hat" && tree.stems[3].confidence == 0.2)
+        #expect(tree.channels(for: "Kick", in: s.report) == ["KICK"])
+        #expect(tree.channels(for: "Vocals", in: s.report) == ["VOX"])
+        #expect(tree.channels(for: "Snare", in: s.report).isEmpty)
+        #expect(tree.failed?["other"] == "timeout")
+        #expect(SetupStemMatch.pretty("LeadVocal") == "Lead vocal" && SetupStemMatch.pretty("OtherRest") == "Other (rest)")
+    }
+
+    @Test func `apply sends only actuatable open items and carries the confirmation flag`() throws {
+        let r = try #require(try state().report)
+        let args = SetupLogic.applyArgs(["setup:input.13:lowcut", "setup:input.1:tuning", "setup:input.13:drive", "nope"], in: r)
+        #expect(args["ids"] == .array(["setup:input.13:lowcut"]) && args["confirm"] == .bool(false))
+        let line = ControlClient.requestLine("setup_apply", SetupLogic.applyArgs(["setup:input.13:lowcut"], in: r, confirm: true))
+        #expect(line == #"{"cmd":"setup_apply","confirm":true,"ids":["setup:input.13:lowcut"]}"#)
+        #expect(ControlClient.requestLine("setup_dismiss", ["item": "setup:input.13:drive", "dismissed": true])
+            == #"{"cmd":"setup_dismiss","dismissed":true,"item":"setup:input.13:drive"}"#)
+        // per channel: the applied trim is not offered again
+        #expect(SetupLogic.appliable(r.channels[0]).isEmpty)
+        #expect(SetupLogic.appliable(r.channels[1]).map(\.id) == ["setup:input.13:lowcut"])
+        #expect(SetupLogic.confirmationKeys(SetupLogic.appliable(r.channels[1])) == ["rule.lowcut"])
+    }
+
+    @Test func `separate finely explains the install unless the fine profile is there`() throws {
+        let cmd = "tools/stems/install.sh --profile fine --approved"
+        #expect(SetupLogic.separateAdvice(try state().stems) == .run)
+        guard case .install(let c1, let t1, let coarse1) = SetupLogic.separateAdvice(nil) else { Issue.record("nil"); return }
+        #expect(c1 == cmd && t1.contains("1.3 GB") && !coarse1)
+        let none = StemsInfo(installed: false, profile: nil, fine: false, model: nil, install: cmd, hint: nil, mock: nil)
+        guard case .install(_, let t2, let coarse2) = SetupLogic.separateAdvice(none) else { Issue.record("none"); return }
+        #expect(t2.contains("No stem separation") && !coarse2)
+        let coarse = StemsInfo(installed: true, profile: "coarse", fine: false, model: "htdemucs", install: cmd, hint: nil, mock: nil)
+        guard case .install(let c3, let t3, let coarse3) = SetupLogic.separateAdvice(coarse) else { Issue.record("coarse"); return }
+        #expect(c3 == cmd && t3.contains("coarse 4-stem") && coarse3)
+    }
+
+    @Test func `summary line and status block`() throws {
+        let r = try #require(try state().report)
+        #expect(SetupLogic.summary(r.counts) == "4 items: 2 can be applied, 2 advisory (1 dismissed)")
+        #expect(SetupLogic.summary(nil) == "No report yet")
+        #expect(r.depthText.hasPrefix("Fine stems"))
+        let st = try Wire.decoder.decode(DaemonStatus.self, from: Data(#"""
+        {"running":true,"pid":1,"updated_unix":1.0,"setup":{"state":"running","stage":"measuring","progress":0.85,
+         "depth":null,"counts":null,"stale":false,"stems":{"installed":false,"fine":false,"install":"x"}}}
+        """#.utf8))
+        #expect(st.setup?.state == "running" && st.setup?.progress == 0.85 && st.setup?.stems?.installed == false)
+        // an older daemon has no setup block
+        let old = try Wire.decoder.decode(DaemonStatus.self, from: Data(#"{"running":true,"pid":1,"updated_unix":1.0}"#.utf8))
+        #expect(old.setup == nil)
     }
 }
