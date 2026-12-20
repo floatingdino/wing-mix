@@ -2,10 +2,10 @@
 id: M075
 title: Setup feedback in WingMix GUI, daemon protocol and CLI
 stage: S4
-status: todo
-owner: -
+status: in_progress
+owner: agent-M075
 depends: [M074]
-branch: -
+branch: task/M075
 model: sonnet
 ---
 
@@ -24,3 +24,6 @@ explains when the fine profile is not installed (points at the install step). CL
   (`make app`); CLI integration test with the mock sidecar. Screenshots in docs/user/. `make check` green.
 
 ## Log
+- 2026-12-21 agent-M075: started. Design: per-strip mono audio rings in `Meters` (armed only during a capture, bounded 30 s),
+  job thread measures (`wing_mixd::setup`), engine thread assembles the report; commands setup_compute/get/dismiss/apply/separate;
+  apply = closed loop while autopilot runs, else direct actuator moves (the click is the consent). Daemon side compiles.

@@ -91,6 +91,9 @@ pub struct DaemonStatus {
     /// M070: `{"scrutiny": 0.5..1.5, "refine": bool}` (null in documents from older daemons).
     #[serde(default)]
     pub tuning: Value,
+    /// M075 setup feedback: `{"state","stage","progress","depth","counts","computed_unix","stems"}`.
+    #[serde(default)]
+    pub setup: Value,
 }
 
 /// Settings that survive a daemon restart (`<state-dir>/settings.json`; missing or unreadable = defaults).

@@ -34,6 +34,8 @@ use mix_surface::SurfaceEvent;
 use mix_surface::{Role, Surface};
 use serde_json::{json, Value};
 
+mod setup_cmds;
+
 use crate::analysis::{lock, Analysis, Meters, SharedMeter};
 use crate::events::EventHub;
 use crate::gate::{LiveRolesGate, RolesHandle};
@@ -56,7 +58,7 @@ pub const DEFAULT_POLICY: &str = include_str!("../../../data/remit/wing-default.
 pub const DEFAULT_POLICY_X32: &str = include_str!("../../../data/remit/x32-default.toml");
 
 /// Embedded default policy of a surface (`SurfaceInfo::surface`); the in-process sim is a WING.
-fn default_policy_for(surface: &str) -> Result<Policy, String> {
+pub fn default_policy_for(surface: &str) -> Result<Policy, String> {
     let text = match surface {
         "wing" | "sim" => DEFAULT_POLICY,
         "x32" => DEFAULT_POLICY_X32,
@@ -454,6 +456,8 @@ struct Daemon {
     resume_mode: Mode,
     /// The live-console warning was confirmed for this connection.
     live_confirmed: bool,
+    /// M075 setup feedback (job, last report, dismissals).
+    setup: setup_cmds::SetupCtl,
 }
 
 /// A running slot comparison (M064).
@@ -478,6 +482,7 @@ impl Daemon {
             .unwrap_or_else(|| default_policy_for("wing").expect("embedded wing policy"));
         let settings = crate::status::Settings::load(&cfg.state_dir);
         let live_context = settings.live_context;
+        let cfg_state_dir = cfg.state_dir.clone();
         Daemon {
             roles: RoleStore::load(&cfg.state_dir),
             cfg,
@@ -514,6 +519,7 @@ impl Daemon {
             active_slot: None,
             resume_mode: Mode::Autopilot,
             live_confirmed: false,
+            setup: setup_cmds::SetupCtl::new(&cfg_state_dir),
         }
     }
 
@@ -535,6 +541,7 @@ impl Daemon {
                 }
             }
             self.poll_loading();
+            self.poll_setup();
             self.tick();
             if Instant::now() >= self.next_status {
                 self.next_status = Instant::now() + self.cfg.status_period;
@@ -678,6 +685,15 @@ impl Daemon {
             Request::SlotCommit { name } => self.slot_commit(name),
             Request::SlotResume { mode } => self.slot_resume(mode),
             Request::SlotDiff { a, b } => self.slot_diff(&a, b.as_deref()),
+            Request::SetupCompute {
+                capture_s,
+                tempo_bpm,
+                wait,
+            } => return self.setup_compute(capture_s, tempo_bpm, wait, reply),
+            Request::SetupGet => self.setup_get(),
+            Request::SetupDismiss { id, dismissed } => self.setup_dismiss(&id, dismissed),
+            Request::SetupApply { ids, confirm } => self.setup_apply(ids, confirm),
+            Request::SetupSeparate { wait } => return self.setup_separate(wait, reply),
             Request::Subscribe => Err("subscribe is only available on a socket connection".into()),
             Request::Quit => {
                 self.quit = true;
@@ -1713,6 +1729,7 @@ impl Daemon {
             last_error: self.last_error.clone(),
             tools: crate::tools::status(),
             slots: self.slots_status(),
+            setup: self.setup_status(),
         }
     }
 
@@ -2501,7 +2518,7 @@ fn load_reference_job(
     let cache = mix_reference::ProfileCache::new(state.join("profiles"));
     let (p, stems) = if r.stems {
         let ptx = Mutex::new(tx.clone());
-        let sep = mix_stems::StemConfig::from_state_dir(state).map(|c| {
+        let sep = crate::setup::stem_config(state).map(|c| {
             mix_stems::StemSeparator::new(c).with_progress(move |f| {
                 let _ = ptx
                     .lock()
@@ -2524,6 +2541,7 @@ fn load_reference_job(
     };
     let info = json!({
         "file": name,
+        "path": path.display().to_string(),
         "sections": p.sections.len(),
         "section": p.section.as_ref().map(|s| s.index),
         "integrated_lufs": p.loudness.integrated_lufs,

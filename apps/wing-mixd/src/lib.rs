@@ -8,6 +8,8 @@
 //!   SIGINT/SIGTERM -> clean shutdown.
 //! - [`tools`]: `PATH` repair for app-launched daemons and uv/claude availability.
 //! - [`slots`]: mix slots per console + scene (M064: store, persist, switching set, engineer moves).
+//! - [`setup`]: setup feedback (M075): strip capture → measurements → `mix_engine::setup` report, dismissals, offline
+//!   multitrack report for the CLI.
 //! - [`events`]: event fan-out, in-memory log and `events.jsonl`; [`status`]: status.json, roles.json.
 
 pub mod analysis;
@@ -18,6 +20,7 @@ pub mod local_sim;
 pub mod protocol;
 pub mod rta;
 pub mod server;
+pub mod setup;
 pub mod signals;
 pub mod slots;
 pub mod source;
