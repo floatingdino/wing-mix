@@ -9,7 +9,6 @@ scaffolding/IO/GUI (see `model:` in each task), (6) update this file.
 ## In flight
 | Task | Agent | Model | Branch | Started |
 |---|---|---|---|---|
-| M077 | a20acf8b | sonnet | task/M077 | 2026-12-20 |
 | M074 | a4319377 | opus | task/M074 | 2026-12-20 |
 
 ## Decisions log
@@ -27,3 +26,4 @@ scaffolding/IO/GUI (see `model:` in each task), (6) update this file.
 - 2026-12-20: user asked for fine stems (drumsep etc.) + per-channel setup feedback: M072-M076. Weight downloads for the fine cascade need the user's go-ahead (asked once M072 lists sources/sizes).
 - 2026-12-20: M072 merged. Fine cascade = audio-separator: BS-Roformer-SW root, MDX23C DrumSep, bs_roformer karaoke (~2.3 GB total). Weights' licences unstated/NC: personal use only, never redistributed. Download awaits user approval.
 - 2026-12-20: M073 merged (crate mix-setup). Follow-ups for M074: tone targets from ref stems, pass bleed_db, prefer-cuts EQ cost, blind RT60 for dense material, drive calibration on real stems.
+- 2026-12-20: M077 merged (dispatcher waits on apply lock before ParamsRemapped). Upstream follow-up: wing-model set_with fires the change hook before activate_model.
