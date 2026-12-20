@@ -2,10 +2,10 @@
 id: M073
 title: Per-instrument setup analysis (drum tuning, strip inference, drive, reverb/delay)
 stage: S4
-status: todo
-owner: -
+status: in_progress
+owner: agent-M073
 depends: []
-branch: -
+branch: task/M073
 model: opus
 ---
 
@@ -43,3 +43,7 @@ synthetic signals with known ground truth (render through wing-blocks/wing-dsp w
 - Benches for the heavier ones. Module docs. `make check` green.
 
 ## Log
+- 2026-12-20 agent-M073: started. Plan: new crate `crates/mix-setup` (pure Rust; deps mix-core-free: realfft only;
+  wing-blocks/wing-dsp dev-deps for ground truth). No reusable EQ-curve fit exists in mix-engine (the planner
+  generates candidate moves, and mix-analysis cannot depend on mix-engine), so a small greedy+coordinate-descent
+  RBJ fit lives in mix-setup. API takes plain buffers + sample rate + own `Instrument` enum (`Instrument::from_role`).
