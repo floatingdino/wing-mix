@@ -1,0 +1,108 @@
+# Setup feedback (M074)
+
+Setup feedback compares **each of your channels** with the **matching instrument stem of the reference track** and
+tells you, per channel and per FX slot, what to change at the source, on the channel strip and in the FX: drum
+tuning and damping, gain staging, low cut, EQ, compressor, gate, guitar drive, reverb and delay settings. It is a
+report you read, dismiss or apply item by item; the mix loop (M033) is a separate thing that keeps balancing.
+
+Code: `mix_engine::setup` (report), `mix_setup` (measurements), `mix_stems::setup` (reference stem measurements),
+`mix_core::setup` (the serialised summaries).
+
+## Where the numbers come from
+
+**Reference side.** When stems are enabled, the stem provider (mix-stems) measures every separated stem it keeps
+(the coarse four and, with the fine cascade, kick/snare/toms/hi-hat/cymbals, lead/backing vocals, guitar, piano,
+other) with `mix_setup` over its loudest 90 s, plus its dynamics per reference section. The results
+are stored in the target profile (`StemTargets.setup`) and cached with it; the provider id carries
+`+setup<version>`, so a measurement change re-measures. Each stem's measurement is scaled by its M072 quality
+(bleed and presence): a stem below the confidence floor (0.3) is never compared.
+
+**Your side.** One measurement per channel you can hear in isolation: a multitrack tap / direct out (input tap,
+before processing) or a solo capture (M062, after processing). The channel's mix-sources role picks the reference
+stem (`stem_for_role`): the fine stem when separated, else its coarse parent with lower confidence and fewer
+aspects (a lead vocal against the whole vocals stem gets no drum aspects; overheads and room mics hold the whole
+kit, so they are compared for space only). With an input-tap capture the console's own low cut and EQ curve are
+applied to the measurement before comparing (the compressor is not simulated: compressor advice needs a
+processed capture when the compressor is on).
+
+The console side is read through the generic surface: strip params (`in/trim`, `filter/lowcut.*`, `eq/*`,
+`dyn/*`, `gate/*`, `send/*`) and FX slot params (`fx.N/param.dcy`, `param.pdel`, `param.damp`, `param.time`,
+`param.feed`, `param.fhc`, ...). The engine never sees WING paths; mix-wing-map does the translation.
+
+## What is measured and when it is flagged
+
+Thresholds below are at scrutiny 1.0; they scale with `SetupConfig::scrutiny` (M070: lower = stricter).
+
+| Kind | Measured | Flagged when | Suggested change | Actuation |
+|---|---|---|---|---|
+| Drum tuning | fundamental (Hz, note) from the hits | > 1 semitone (snare 1.5) apart | "tune up/down ~N semitones" | advisory |
+| Drum damping | ring time (T60 of the fundamental) | > 2× longer or shorter | more / less damping (or gate release) | advisory |
+| Trim | peak, true peak, active RMS at the input | > 3 dB from the preamp target (−18 dBFS average, peaks < −6 dBFS) | `in/trim` (remit envelope: 6 dB per step) | actuatable |
+| Trim (processed) | true peak after processing | > −0.5 dBTP | lower trim/makeup | advisory |
+| Low cut | energy below the reference's low corner, relative to the body | > 6 dB more (or less with your low cut far above the corner) | `filter/lowcut.on/freq` at 0.6 × corner (≤ 250 Hz) | actuatable |
+| EQ | 1/6-octave long-term spectrum difference, level-matched above the low corner, fitted with up to 3 bands + shelves | weighted RMS > 1.5 dB; each band ≥ 2 dB | shelf / bell on the nearest free or matching band; boosts capped at +6 dB | actuatable |
+| Compressor | compression score (level-dependent crest), gain-reduction proxy, crest | score differs by > 0.25 | on/ratio/threshold | actuatable |
+| Compressor attack | transient-to-body ratio | > 3 dB | slower / faster attack | actuatable |
+| Gate (drums) | floor between hits, truncated tails | reference gated and yours bleeds ≥ 10 dB higher, or yours chopped where the reference rings | gate on/threshold/range/release | actuatable |
+| Drive | drive class (clean / edge / crunch / high-gain) and score | score differs by > 0.2 | more / less amp gain ("don't fix this with EQ") | advisory |
+| Reverb | RT60, per-band RT60 (damping), pre-delay, direct-to-reverb | decay ratio > 1.3, pre-delay > 15 ms, damping > 1 octave, D/R > 3 dB (wet capture) | FX slot decay / pre-delay / damping, send level; send on if a reverb is reachable but off | actuatable (FX params conditional in the default remit) |
+| Delay | time (as a note value), feedback, repeat HF loss | time > 3 % off the note at the live tempo, feedback > 15 %, filter | FX slot time / feedback / high cut | actuatable (conditional) |
+
+Notes:
+
+- A drum tuned differently from the reference also shows up as a spectral peak in the wrong place; that region is
+  left to the tuning item, not EQ'd.
+- When a compressor item exists, the channel's EQ items count for less (×0.7): the spectrum was measured with
+  today's dynamics, re-check after the compressor change.
+- Reverb and delay advice comes from the reference stem's measured space. "No reverb found" on dense material is
+  **no evidence**, not "dry": nothing is advised. Reverb decay assumes the FX DECAY is roughly the RT60.
+- Delay times are re-timed to the live tempo when one is known (`SetupConfig::tempo_bpm` or the capture's own
+  estimate): a 1/8 dotted at 100 BPM is 450 ms, whatever the reference's tempo.
+- When several channels share an FX slot, the slot's advice is the confidence-weighted median of what each
+  channel wants, with a note.
+- Section-aware: a capture tagged with a section label is compared with the stem's dynamics in that section
+  (e.g. chorus vocal compression).
+
+## Actuatable vs advisory
+
+Instrument, amp and patching changes (tuning, damping, drive, adding a reverb you have no send to) are always
+advisory. Every console change is checked against the remit exactly like a planner move: forbidden → advisory with
+the reason ("outside the remit: ..."), conditional → actuatable but needing the listed confirmation, envelope-limited
+→ actuatable with a smaller step (`limited` says by how much; apply again once it has settled). A strip without
+the param (no low cut, non-standard EQ/compressor model, no free EQ band) also makes the item advisory. Advisory
+items never write to the console.
+
+Applying: `SetupReport::moves(Some(&[ids]))` turns the chosen actuatable items into planner moves (workflow order:
+gain staging → filters → gate → EQ → dynamics → FX). `Controller::queue_setup(moves)` runs them first at the next
+plan, through the same guard, change budget, safety gate and keep/revert verification (no predicted gain, so they
+are kept unless the measured mix clearly worsens). In suggest mode they are published as suggestions.
+
+## Reading the report
+
+```text
+SetupReport { depth: Fine | Coarse | None, channels: [ChannelAdvice], fx: [FxAdvice], notes }
+ChannelAdvice { strip, name, source, stem: { stem, fine, factor, stem_confidence }, notes, items }
+FxAdvice { slot, model, kind: reverb | delay, channels, items }
+AdviceItem { id, kind, strip, title, detail, evidence: [{ what, reference, yours, unit }], confidence,
+             actuation: actuatable { action, phase, needs_confirmation, limited } | advisory { reason }, section }
+```
+
+- `depth` says what the reference offered: `fine` (separate drums/vocals/guitar/...), `coarse` (four stems: fewer,
+  lower-confidence items, said so in `notes`), `none` (no stems: only gain staging).
+- `title` is the one-liner ("Kick: ref fundamental 52 Hz (G#1), yours 61 Hz (B1): tune down ~3 semitones or support
+  52 Hz with EQ"); `detail` says how it was measured; `evidence` has the numbers side by side.
+- `confidence` (0..1) is the product of both measurements' confidences and the stem match (fine 1.0, coarse
+  0.4–0.7, overheads 0.5). Items below 0.2 are dropped.
+- Ids are stable: `setup:<strip>:<aspect>` (`setup:input.13:lowcut`, `setup:input.13:eq:lowmid`,
+  `setup:input.13:comp.attack`, `setup:fx.2:delay.time`). The same finding on the same strip keeps its id across
+  reports, so dismissals and applies survive a re-run.
+- Channel `notes` explain what was not compared and why (stem below the confidence floor, coarse fallback,
+  compressor on with an input-tap capture).
+
+## Limits / follow-ups
+
+- The EQ fit is a free fit with boosts capped at +6 dB, not a cut-preferring optimisation.
+- Toms are one stem: per-tom tuning needs a clustering of the toms stem by pitch.
+- WING delay FACTOR (note multiplier) is ignored: the TIME param is set directly.
+- Reverb decay ≈ RT60 is uncalibrated against the WING algorithms.
+- The daemon/GUI/CLI surface (capturing solo audio for the report, dismiss/apply) is M075.

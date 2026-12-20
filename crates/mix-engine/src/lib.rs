@@ -7,11 +7,14 @@
 //! - [`control`] (M033): the closed loop: diagnose → plan → execute the next batch through the actuator (solo
 //!   inspections measured through its callback) → settle → re-measure → keep or revert; hunting guard, change
 //!   budget, section/engineer re-planning, observe/suggest/autopilot modes, an event stream for the GUI.
+//! - [`setup`] (M074): per-channel setup feedback against the reference's (fine) stems: drum tuning, gain staging,
+//!   filters, EQ, compressor, gate, drive, reverb/delay; actuatable items become optional planner moves.
 
 pub mod control;
 pub mod diagnosis;
 pub mod plan;
 pub mod proxy;
+pub mod setup;
 
 pub use control::{ControlConfig, ControlEvent, Controller, Mode};
 pub use diagnosis::{diagnose, Diagnosis, DiagnosisConfig, DiagnosisInput, Problem, ProblemKind};

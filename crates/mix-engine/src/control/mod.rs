@@ -141,9 +141,17 @@ struct Batch {
     mv: PlannedMove,
     /// `(strip, dwell s)`.
     inspect: Option<(StripId, f64)>,
+    /// M074: an applied setup-feedback item (no predicted gain: kept unless it measurably worsens the mix, and
+    /// worthwhile even when the mix is within the target).
+    setup: bool,
 }
 
 impl Batch {
+    /// Worth running when the mix is within the target (setup items: the engineer asked for them).
+    fn worthwhile(&self, min: f64) -> bool {
+        self.setup || self.predicted_gain() >= min
+    }
+
     fn predicted_gain(&self) -> f64 {
         self.mv.predicted.objective_before - self.mv.predicted.objective_after
     }
@@ -314,6 +322,8 @@ pub struct Controller<'k> {
     sweep_blocked: bool,
     /// M067: console meter frames over the measurement window.
     meter_window: meters::MeterWindow,
+    /// M074: setup-feedback moves the engineer applied, waiting for the next plan (they run first).
+    setup_queue: Vec<PlannedMove>,
 }
 
 impl<'k> Controller<'k> {
@@ -386,6 +396,7 @@ impl<'k> Controller<'k> {
             solo_pfl: None,
             sweep_blocked: false,
             meter_window,
+            setup_queue: Vec::new(),
             cfg,
         }
     }
@@ -986,6 +997,33 @@ impl<'k> Controller<'k> {
         }
     }
 
+    /// M074: queue setup-feedback moves the engineer applied (`setup::SetupReport::moves`). They run before the
+    /// planner's moves at the next plan, through the same guard, change budget, safety gate and closed-loop
+    /// verification (no predicted gain: kept unless the measured objective clearly worsens). In suggest mode they
+    /// are published as suggestions; in observe mode they wait.
+    pub fn queue_setup(&mut self, moves: Vec<PlannedMove>) {
+        if moves.is_empty() {
+            return;
+        }
+        self.setup_queue.extend(moves);
+        self.replan = Some(PlanReason::Setup);
+        if matches!(
+            self.hold,
+            Some(HoldReason::Converged | HoldReason::NoProgress)
+        ) {
+            self.hold = None;
+            self.since_best = 0;
+            self.emit(ControlEvent::Resumed {
+                reason: PlanReason::Setup,
+            });
+        }
+    }
+
+    /// Setup moves waiting for the next plan.
+    pub fn queued_setup(&self) -> &[PlannedMove] {
+        &self.setup_queue
+    }
+
     /// The console's channel solo tap is pre-fader (WING `cfg/solo/chtap = PFL`); AFL (post fader, the default
     /// assumption) when the surface does not say.
     fn solo_is_pfl(&mut self) -> bool {
@@ -1442,7 +1480,7 @@ impl<'k> Controller<'k> {
                         if obj <= self.cfg.target_objective {
                             let min = self.cfg.converge_min_gain;
                             let (keep, drop): (Vec<Batch>, Vec<Batch>) =
-                                self.plan.drain(..).partition(|b| b.predicted_gain() >= min);
+                                self.plan.drain(..).partition(|b| b.worthwhile(min));
                             self.plan = keep.into();
                             for b in drop {
                                 self.near_misses.push(crate::plan::NearMiss {
@@ -1500,9 +1538,9 @@ impl<'k> Controller<'k> {
             let min = self.cfg.converge_min_gain;
             let worthwhile = min > 0.0 && self.since_best < self.cfg.no_progress_cycles && {
                 let has = |c: &Self| {
-                    c.plan.iter().any(|b| {
-                        b.predicted_gain() >= min && c.guard.check(&b.mv, c.now, &c.cfg).is_ok()
-                    })
+                    c.plan
+                        .iter()
+                        .any(|b| b.worthwhile(min) && c.guard.check(&b.mv, c.now, &c.cfg).is_ok())
                 };
                 let mut fresh = false;
                 if let Some(reason) = self.replan.take() {
@@ -1755,6 +1793,7 @@ impl<'k> Controller<'k> {
                     let b = Batch {
                         mv: (**mv).clone(),
                         inspect: insp,
+                        setup: false,
                     };
                     // conditional moves wait in the pending queue (published now, not when reached)
                     let missing: Vec<String> =
@@ -1769,6 +1808,25 @@ impl<'k> Controller<'k> {
                         asks.extend(missing.into_iter().map(|k| (k, b.clone())));
                     }
                 }
+            }
+        }
+        // M074: applied setup items first (in their workflow order); conditional ones wait for confirmation
+        for mv in std::mem::take(&mut self.setup_queue).into_iter().rev() {
+            let b = Batch {
+                mv,
+                inspect: None,
+                setup: true,
+            };
+            let missing: Vec<String> =
+                b.mv.needs_confirmation
+                    .iter()
+                    .filter(|k| !self.session.is_confirmed(k))
+                    .cloned()
+                    .collect();
+            if missing.is_empty() {
+                self.plan.push_front(b);
+            } else {
+                asks.extend(missing.into_iter().map(|k| (k, b.clone())));
             }
         }
         for (k, b) in asks {

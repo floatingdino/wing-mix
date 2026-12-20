@@ -11,6 +11,9 @@
 //! statistics in `StemTargets.fine`, plus the tree and per-stem bleed/confidence. A failed child pass keeps its
 //! coarse parent and is reported as [`StemsStatus::Partial`].
 //!
+//! M074: every stem is also measured for per-channel setup feedback ([`setup`]: gain, tone, dynamics, drum tuning,
+//! drive, reverb, delay; `StemTargets.setup`), cached with the profile.
+//!
 //! Everything is optional: [`profile_with_stems`] falls back to a plain (no-stems) profile when the sidecar is
 //! not installed, fails, times out or is cancelled, and reports why in [`StemsStatus`]. The sidecar only runs at
 //! reference ingest, never during live control. See docs/research/analysis.md §6.
@@ -19,6 +22,7 @@ pub mod cache;
 pub mod client;
 pub mod install;
 pub mod provider;
+pub mod setup;
 
 use std::path::Path;
 use std::sync::Arc;

@@ -701,6 +701,7 @@ dependencies = [
  "mix-fixtures",
  "mix-knowledge",
  "mix-reference",
+ "mix-setup",
  "mix-sim",
  "mix-sources",
  "mix-stems",
@@ -758,6 +759,7 @@ name = "mix-setup"
 version = "0.1.0"
 dependencies = [
  "criterion",
+ "mix-core",
  "realfft",
  "wing-blocks",
 ]
@@ -802,6 +804,7 @@ dependencies = [
  "mix-analysis",
  "mix-core",
  "mix-reference",
+ "mix-setup",
  "serde",
  "serde_json",
 ]

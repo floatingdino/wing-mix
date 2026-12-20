@@ -94,6 +94,7 @@ fn config(cache: &Path, mode: &str) -> StemConfig {
         timeout: Some(Duration::from_secs(60)),
         depth: StemDepth::Coarse,
         cascade: None,
+        setup: true,
     }
 }
 
@@ -445,6 +446,14 @@ fn fine_cascade_tree_quality_and_cache() {
     assert!(k < c, "{k} {c}");
     assert!(
         st.fine[&LeadVocal].level_rel_mix_db.p50 <= st.stems[&Vocals].level_rel_mix_db.p50 + 0.5
+    );
+    // M074: setup measurements for every coarse and fine stem, instrument per stem kind
+    assert_eq!(st.setup.len(), 14);
+    assert_eq!(st.setup[&Kick].summary.instrument, "kick");
+    assert_eq!(st.setup[&LeadVocal].summary.instrument, "lead_vocal");
+    assert_eq!(
+        st.setup[&Kick].summary.tone.ltas_db.len(),
+        mix_setup::tone::N_LTAS
     );
     let prog = seen.lock().unwrap().clone();
     assert!(

@@ -650,12 +650,12 @@ fn clamp_envelope(spec: &ParamSpec, from: &Value, to: &Value, env: &Envelope) ->
 }
 
 /// Remit outcome of a candidate.
-struct Checked {
-    cand: Candidate,
-    confirm: Vec<String>,
+pub(crate) struct Checked {
+    pub(crate) cand: Candidate,
+    pub(crate) confirm: Vec<String>,
 }
 
-fn check_remit(
+pub(crate) fn check_remit(
     remit: &Remit<'_>,
     start: &ConsoleState,
     state: &ConsoleState,

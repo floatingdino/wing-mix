@@ -85,6 +85,8 @@ pub struct StemConfig {
     pub depth: StemDepth,
     /// Fine: the cascade spec sent to the sidecar (hashed into the cache key). None for coarse.
     pub cascade: Option<Value>,
+    /// M074: measure every stem for setup feedback (`StemTargets.setup`; part of the provider id).
+    pub setup: bool,
 }
 
 impl StemConfig {
@@ -104,6 +106,7 @@ impl StemConfig {
             timeout: None,
             depth: StemDepth::Coarse,
             cascade: None,
+            setup: true,
         }
     }
 
@@ -434,7 +437,16 @@ pub fn stem_profile(
 
 impl StemTargetProvider for StemSeparator {
     fn id(&self) -> String {
-        format!("stems-{}@{}", self.cfg.cache_model(), self.cfg.version)
+        let setup = if self.cfg.setup {
+            format!("+setup{}", mix_core::setup::SETUP_SUMMARY_VERSION)
+        } else {
+            String::new()
+        };
+        format!(
+            "stems-{}@{}{setup}",
+            self.cfg.cache_model(),
+            self.cfg.version
+        )
     }
 
     fn stem_targets(&self, input: &StemInput<'_>) -> Result<Option<StemTargets>, String> {
@@ -445,6 +457,27 @@ impl StemTargetProvider for StemSeparator {
         let range = input.focus.map(|s| (s.start_s, s.end_s));
         let mut stems = BTreeMap::new();
         let mut fine = BTreeMap::new();
+        let mut setup = BTreeMap::new();
+        // M074: one tempo for every stem's delay note values (the mix has the clearest beat)
+        let tempo = if self.cfg.setup {
+            let ch: Vec<Vec<f32>> = (0..input.audio.channels.max(1))
+                .map(|c| {
+                    input
+                        .audio
+                        .samples
+                        .iter()
+                        .skip(c)
+                        .step_by(input.audio.channels.max(1))
+                        .copied()
+                        .collect()
+                })
+                .collect();
+            let r: Vec<&[f32]> = ch.iter().map(Vec::as_slice).collect();
+            mix_setup::tempo::estimate(&mix_setup::util::mono(&r), ANALYSIS_RATE as f32)
+                .map(|t| t.bpm)
+        } else {
+            None
+        };
         for (name, path) in entry.stem_paths() {
             let Some((kind, is_fine)) = stem_kind(&name) else {
                 continue;
@@ -453,6 +486,19 @@ impl StemTargetProvider for StemSeparator {
             let audio = load_stem(&path, input.audio).map_err(|e| e.to_string())?;
             let a = analyse_buffer(&audio.samples, &cfg, &OfflineOptions::default())
                 .map_err(|e| e.to_string())?;
+            if self.cfg.setup {
+                setup.insert(
+                    kind,
+                    crate::setup::stem_setup(
+                        &audio.samples,
+                        audio.channels,
+                        ANALYSIS_RATE as f32,
+                        kind,
+                        tempo,
+                        input.sections,
+                    ),
+                );
+            }
             if let Some(p) = stem_profile(input.analysis, &a, range) {
                 if is_fine {
                     fine.insert(kind, p);
@@ -488,11 +534,21 @@ impl StemTargetProvider for StemSeparator {
             tree,
             quality: BTreeMap::new(),
             failed: entry.meta.failed.clone(),
+            setup,
         };
         targets.masking = stem_masking(&targets);
         if !targets.fine.is_empty() || self.cfg.depth == StemDepth::Fine {
             fill_quality(&mut targets);
         }
+        // only stems that made it into the targets; confidences scaled by their bleed
+        let keep: Vec<StemKind> = targets
+            .stems
+            .keys()
+            .chain(targets.fine.keys())
+            .copied()
+            .collect();
+        targets.setup.retain(|k, _| keep.contains(k));
+        crate::setup::apply_bleed(&mut targets.setup, &targets.quality);
         Ok(Some(targets))
     }
 }

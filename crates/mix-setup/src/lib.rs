@@ -19,6 +19,8 @@
 //! Every measurement carries a `confidence` in 0..1 from the amount of material used (hits, notes, seconds) and,
 //! when the caller knows it (M072 stem bleed), the bleed level ([`SetupOptions::bleed_db`]).
 //! [`analyse`] runs the measurements relevant to the instrument and returns a [`SetupReport`].
+//! [`summary`] (M074) turns a report into the serialisable `mix_core::setup::SetupSummary` that reference stems store
+//! and the setup-feedback engine compares.
 //! [`synth`] holds the deterministic test signals (kick/tom/snare hits, plucked notes, reverb and delay tails) used
 //! by the ground-truth tests and benches.
 
@@ -30,6 +32,7 @@ pub mod gain;
 pub mod notes;
 pub mod onsets;
 pub mod space;
+pub mod summary;
 pub mod synth;
 pub mod tempo;
 pub mod tone;

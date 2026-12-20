@@ -30,6 +30,8 @@ pub enum PlanReason {
     Resumed,
     /// M062: solo inspections measured strips the plan only had estimates (or older measurements) of.
     StripsMeasured,
+    /// M074: the engineer applied setup-feedback items ([`crate::setup`]): they run first.
+    Setup,
 }
 
 /// Why the closed loop holds (keeps measuring, makes no moves).

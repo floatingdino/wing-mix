@@ -5,6 +5,7 @@
 pub mod bands;
 pub mod features;
 pub mod profile;
+pub mod setup;
 
 pub use bands::BandLayout;
 pub use features::{
