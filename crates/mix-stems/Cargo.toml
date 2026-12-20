@@ -9,6 +9,7 @@ publish.workspace = true
 mix-core = { path = "../mix-core" }
 mix-analysis = { path = "../mix-analysis" }
 mix-reference = { path = "../mix-reference" }
+mix-setup = { path = "../mix-setup" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 blake3 = { workspace = true }

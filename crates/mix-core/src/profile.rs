@@ -321,6 +321,10 @@ pub struct StemTargets {
     /// Cascade passes that failed: pass id (e.g. "drums") → message. Their parents are kept as coarse stems.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub failed: BTreeMap<String, String>,
+    /// M074: per-stem setup measurements (gain, tone, dynamics, drum tuning, drive, reverb, delay; coarse and fine
+    /// stems) for per-channel setup feedback. Empty in profiles from before M074 or when the provider skipped them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub setup: BTreeMap<StemKind, crate::setup::StemSetup>,
 }
 
 impl StemTargets {
