@@ -1,0 +1,444 @@
+//! Drum tuning from segmented hits (kick, snare, toms).
+//!
+//! Per hit ([`crate::onsets`]):
+//! - **Fundamental**: Hann-windowed, zero-padded (2^16) power spectrum of the body (peak + 40 ms .. + 340 ms,
+//!   past the pitch glide); the lowest spectral peak within 12 dB of the strongest peak in the instrument's
+//!   range (and 6 dB above the range's median, so wire/bleed noise is not taken for a mode), parabolically
+//!   interpolated. Membrane overtones (1.59, 2.14 × f0) are weaker and higher, so the lowest strong peak is
+//!   the (0,1) mode the drum is tuned by.
+//! - **Attack pitch / glide**: interpolated zero crossings of the hit band-passed around the settled pitch over
+//!   its first ~2.5 periods after the peak; glide = cents from the settled pitch.
+//! - **Dominant resonance and ring**: strongest peak in the wider resonance range (snare: up to 1.2 kHz, the
+//!   "ring" an engineer notches); its decay is the slope of a single-bin Hann DFT tracked every 5 ms (window long
+//!   enough to separate the neighbouring modes; an exponential decay keeps its slope under any window), fitted
+//!   between -3 and -33 dB below its maximum → T60.
+//! - **Click**: energy in the batter band (kick 2-8 kHz, others 3-10 kHz) in the first 15 ms relative to the
+//!   whole hit's energy (dB).
+//! - **Consistency**: standard deviation of hit levels (dB) and of fundamentals (cents).
+//!
+//! [`tom_intervals`] gives the semitone gaps between toms (high → floor).
+
+use crate::notes::{note_of, Note};
+use crate::onsets::Hit;
+use crate::util::{bandpass, median, parabolic, pow_db, std_dev, Fft};
+use crate::Instrument;
+
+/// Body window start after the peak (s).
+const BODY_START_S: f32 = 0.04;
+/// Body window length (s).
+const BODY_LEN_S: f32 = 0.3;
+const NFFT: usize = 1 << 16;
+
+/// Per-hit tuning measurement.
+#[derive(Clone, Debug)]
+pub struct HitTuning {
+    pub onset_s: f32,
+    pub peak_db: f32,
+    pub fundamental_hz: Option<f32>,
+    pub attack_hz: Option<f32>,
+    pub resonance_hz: Option<f32>,
+    pub ring_t60_ms: Option<f32>,
+    pub click_db: f32,
+    /// Peak prominence of the fundamental over the range median (dB).
+    pub prominence_db: f32,
+}
+
+/// Aggregate drum tuning.
+#[derive(Clone, Debug)]
+pub struct DrumReport {
+    pub instrument: Instrument,
+    pub n_hits: usize,
+    /// Hits whose pitch was measured.
+    pub n_pitched: usize,
+    /// Settled fundamental (median over hits).
+    pub fundamental_hz: f32,
+    pub note: Note,
+    /// Pitch at the attack (median) and the glide from it to the settled pitch (cents, positive = falls).
+    pub attack_hz: f32,
+    pub glide_cents: f32,
+    /// Dominant resonance (Hz) and its ring time.
+    pub resonance_hz: f32,
+    pub resonance_note: Note,
+    pub ring_t60_ms: f32,
+    /// Batter click energy relative to the whole hit (dB).
+    pub click_db: f32,
+    /// Hit-to-hit consistency.
+    pub level_sd_db: f32,
+    pub pitch_sd_cents: f32,
+    pub hits: Vec<HitTuning>,
+    pub confidence: f32,
+}
+
+/// Search ranges (Hz): (fundamental lo, fundamental hi, resonance hi).
+pub fn ranges(i: Instrument) -> (f32, f32, f32) {
+    match i {
+        Instrument::Kick => (35.0, 130.0, 130.0),
+        Instrument::Snare => (120.0, 400.0, 1200.0),
+        Instrument::FloorTom => (40.0, 170.0, 450.0),
+        _ => (60.0, 350.0, 900.0),
+    }
+}
+
+fn click_band(i: Instrument) -> (f32, f32) {
+    match i {
+        Instrument::Kick => (2000.0, 8000.0),
+        _ => (3000.0, 10000.0),
+    }
+}
+
+/// Spectral peak finder over a power spectrum `p` (bin width `df`): lowest local max within `rel_db` of the
+/// strongest in `[lo, hi]` and `min_prom_db` above the range median. Returns (Hz, prominence dB).
+fn lowest_strong_peak(
+    p: &[f32],
+    df: f32,
+    lo: f32,
+    hi: f32,
+    rel_db: f32,
+    min_prom_db: f32,
+) -> Option<(f32, f32)> {
+    let a = ((lo / df).floor() as usize).max(1);
+    let b = ((hi / df).ceil() as usize).min(p.len() - 2);
+    if b <= a + 2 {
+        return None;
+    }
+    let db: Vec<f32> = p.iter().map(|v| pow_db(*v)).collect();
+    let mx = db[a..=b].iter().cloned().fold(f32::MIN, f32::max);
+    let med = median(&db[a..=b]);
+    if mx - med < min_prom_db {
+        return None;
+    }
+    for i in a..=b {
+        if db[i] >= db[i - 1]
+            && db[i] > db[i + 1]
+            && db[i] >= mx - rel_db
+            && db[i] - med >= min_prom_db
+        {
+            let (fi, _) = parabolic(&db, i);
+            return Some((fi * df, db[i] - med));
+        }
+    }
+    None
+}
+
+/// Strongest peak in `[lo, hi]` (Hz).
+fn strongest_peak(p: &[f32], df: f32, lo: f32, hi: f32) -> Option<f32> {
+    let a = ((lo / df).floor() as usize).max(1);
+    let b = ((hi / df).ceil() as usize).min(p.len() - 2);
+    if b <= a {
+        return None;
+    }
+    let db: Vec<f32> = p.iter().map(|v| pow_db(*v)).collect();
+    let i = (a..=b).max_by(|&x, &y| db[x].total_cmp(&db[y]))?;
+    Some(parabolic(&db, i).0 * df)
+}
+
+/// Pitch over the first ~2.5 periods after the peak (+2 ms), from interpolated positive-going zero crossings
+/// of the hit band-passed around the settled fundamental `f` (two sections, Q 1.5, run from the onset so the
+/// filter has settled; short FFT windows are biased at low frequencies, crossings are not).
+fn attack_pitch(x: &[f32], fs: f32, peak: usize, f: f32) -> Option<f32> {
+    let span = (2.5 / f * fs) as usize;
+    let start = peak + (0.002 * fs) as usize;
+    let end = (start + span + (1.0 / f * fs) as usize).min(x.len());
+    if end <= start + span / 2 {
+        return None;
+    }
+    let y = bandpass(&x[..end], fs, f, 1.5);
+    let mut zc = Vec::new();
+    for i in start.max(1)..end {
+        if y[i - 1] < 0.0 && y[i] >= 0.0 {
+            let t = (i - 1) as f32 + y[i - 1] / (y[i - 1] - y[i]);
+            if t > (start + span) as f32 && zc.len() >= 3 {
+                break;
+            }
+            zc.push(t);
+        }
+    }
+    if zc.len() < 2 {
+        return None;
+    }
+    Some((zc.len() - 1) as f32 * fs / (zc[zc.len() - 1] - zc[0]))
+}
+
+/// Decay T60 (ms) of the component at `f` in `x` (starting at the hit peak): single-bin Hann DFT every 5 ms.
+pub fn ring_t60_ms(x: &[f32], fs: f32, f: f32) -> Option<f32> {
+    // Main lobe half-width 2 fs / N < 0.25 f.
+    let n = ((8.0 * fs / f) as usize).clamp(256, 16384);
+    let hop = (0.005 * fs) as usize;
+    if x.len() < n + 4 * hop {
+        return None;
+    }
+    let w = crate::util::hann(n);
+    let (c, s) = {
+        let ph: Vec<f32> = (0..n)
+            .map(|i| 2.0 * std::f32::consts::PI * f * i as f32 / fs)
+            .collect();
+        (
+            ph.iter().map(|p| p.cos()).collect::<Vec<_>>(),
+            ph.iter().map(|p| p.sin()).collect::<Vec<_>>(),
+        )
+    };
+    let mut t = Vec::new();
+    let mut m = Vec::new();
+    let mut start = 0;
+    while start + n <= x.len() {
+        let (mut re, mut im) = (0.0f32, 0.0f32);
+        for i in 0..n {
+            let v = x[start + i] * w[i];
+            re += v * c[i];
+            im += v * s[i];
+        }
+        t.push(start as f32 / fs);
+        m.push(pow_db(re * re + im * im));
+        start += hop;
+    }
+    let (imax, mmax) =
+        m.iter().enumerate().fold(
+            (0, f32::MIN),
+            |(bi, bv), (i, v)| if *v > bv { (i, *v) } else { (bi, bv) },
+        );
+    let mut xs = Vec::new();
+    let mut ys = Vec::new();
+    for i in imax..m.len() {
+        if m[i] < mmax - 33.0 {
+            break;
+        }
+        if m[i] <= mmax - 3.0 {
+            xs.push(t[i]);
+            ys.push(m[i]);
+        }
+    }
+    let (_, slope, r2) = crate::util::linreg(&xs, &ys)?;
+    if xs.len() < 4 || slope >= -1.0 || r2 < 0.8 {
+        return None;
+    }
+    Some(-60.0 / slope * 1000.0)
+}
+
+/// Analyse the hits of a pitched drum. `None` when there are no hits.
+pub fn analyse(
+    x: &[f32],
+    fs: f32,
+    inst: Instrument,
+    hits: &[Hit],
+    bleed_factor: f32,
+) -> Option<DrumReport> {
+    if hits.is_empty() {
+        return None;
+    }
+    let (lo, hi, res_hi) = ranges(inst);
+    let (clo, chi) = click_band(inst);
+    let mut fft = Fft::new(NFFT);
+    let df = fs / NFFT as f32;
+    let mut p = Vec::new();
+    let body_w = crate::util::hann((BODY_LEN_S * fs) as usize);
+    let mut out = Vec::with_capacity(hits.len());
+    for h in hits {
+        let mut ht = HitTuning {
+            onset_s: h.onset as f32 / fs,
+            peak_db: h.peak_db,
+            fundamental_hz: None,
+            attack_hz: None,
+            resonance_hz: None,
+            ring_t60_ms: None,
+            click_db: f32::NAN,
+            prominence_db: 0.0,
+        };
+        let bs = h.peak + (BODY_START_S * fs) as usize;
+        let be = (bs + body_w.len()).min(h.end);
+        if be > bs + (0.08 * fs) as usize {
+            let w = crate::util::hann(be - bs);
+            let wref: &[f32] = if be - bs == body_w.len() { &body_w } else { &w };
+            fft.power(&x[bs..be], Some(wref), &mut p);
+            if let Some((f, prom)) = lowest_strong_peak(&p, df, lo, hi, 12.0, 6.0) {
+                ht.fundamental_hz = Some(f);
+                ht.prominence_db = prom;
+            }
+            ht.resonance_hz = strongest_peak(&p, df, lo, res_hi);
+        }
+        if let Some(f) = ht.fundamental_hz {
+            ht.attack_hz = attack_pitch(&x[h.onset..h.end], fs, h.peak - h.onset, f);
+        }
+        if let Some(r) = ht.resonance_hz {
+            ht.ring_t60_ms = ring_t60_ms(&x[h.peak..h.end], fs, r);
+        }
+        // Click: band energy of the first 15 ms over the whole hit (up to 400 ms).
+        let ce = (h.onset + (0.015 * fs) as usize).min(h.end);
+        let te = (h.onset + (0.4 * fs) as usize).min(h.end);
+        fft.power(&x[h.onset..ce], None, &mut p);
+        let band: f32 = p[(clo / df) as usize..((chi / df) as usize).min(p.len())]
+            .iter()
+            .sum();
+        fft.power(&x[h.onset..te], None, &mut p);
+        let total: f32 = p.iter().sum();
+        ht.click_db = pow_db(band / total.max(1e-20));
+        out.push(ht);
+    }
+    let f0s: Vec<f32> = out.iter().filter_map(|h| h.fundamental_hz).collect();
+    let n_pitched = f0s.len();
+    if n_pitched == 0 {
+        return None;
+    }
+    let f0 = median(&f0s);
+    let att: Vec<f32> = out.iter().filter_map(|h| h.attack_hz).collect();
+    let attack = if att.is_empty() { f0 } else { median(&att) };
+    let res: Vec<f32> = out.iter().filter_map(|h| h.resonance_hz).collect();
+    let resonance = if res.is_empty() { f0 } else { median(&res) };
+    let rings: Vec<f32> = out.iter().filter_map(|h| h.ring_t60_ms).collect();
+    let clicks: Vec<f32> = out
+        .iter()
+        .map(|h| h.click_db)
+        .filter(|v| v.is_finite())
+        .collect();
+    let levels: Vec<f32> = out.iter().map(|h| h.peak_db).collect();
+    let cents: Vec<f32> = f0s.iter().map(|f| 1200.0 * (f / f0).log2()).collect();
+    let prom = median(
+        &out.iter()
+            .filter(|h| h.fundamental_hz.is_some())
+            .map(|h| h.prominence_db)
+            .collect::<Vec<_>>(),
+    );
+    let confidence = ((n_pitched as f32 / 6.0).min(1.0)
+        * ((prom - 6.0) / 12.0).clamp(0.3, 1.0)
+        * (n_pitched as f32 / hits.len() as f32).max(0.3)
+        * bleed_factor)
+        .clamp(0.0, 1.0);
+    Some(DrumReport {
+        instrument: inst,
+        n_hits: hits.len(),
+        n_pitched,
+        fundamental_hz: f0,
+        note: note_of(f0),
+        attack_hz: attack,
+        glide_cents: 1200.0 * (attack / f0).log2(),
+        resonance_hz: resonance,
+        resonance_note: note_of(resonance),
+        ring_t60_ms: if rings.is_empty() {
+            0.0
+        } else {
+            median(&rings)
+        },
+        click_db: median(&clicks),
+        level_sd_db: std_dev(&levels),
+        pitch_sd_cents: std_dev(&cents),
+        hits: out,
+        confidence,
+    })
+}
+
+/// Semitone intervals between successive toms, sorted high → low (e.g. `[5.0, 4.0]` for fourths/thirds).
+pub fn tom_intervals(fundamentals_hz: &[f32]) -> Vec<f32> {
+    let mut f: Vec<f32> = fundamentals_hz.to_vec();
+    f.sort_by(|a, b| b.total_cmp(a));
+    f.windows(2)
+        .map(|w| crate::notes::semitones(w[1], w[0]))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::onsets::{detect, OnsetParams};
+    use crate::synth::{drum_track, DrumSpec};
+
+    fn run(spec: DrumSpec, inst: Instrument) -> DrumReport {
+        let fs = 48000.0;
+        let x = drum_track(&spec, fs, 6.0, 0.6, 5);
+        let hits = detect(&x, fs, &OnsetParams::for_instrument(inst));
+        analyse(&x, fs, inst, &hits, 1.0).expect("report")
+    }
+
+    #[test]
+    fn kick_and_tom_pitch_within_3_percent() {
+        for (spec, inst, f) in [
+            (DrumSpec::kick(48.0), Instrument::Kick, 48.0),
+            (DrumSpec::kick(62.0), Instrument::Kick, 62.0),
+            (DrumSpec::tom(98.0), Instrument::FloorTom, 98.0),
+            (DrumSpec::tom(147.0), Instrument::Tom, 147.0),
+            (DrumSpec::tom(220.0), Instrument::Tom, 220.0),
+        ] {
+            let r = run(spec, inst);
+            let err = (r.fundamental_hz - f).abs() / f;
+            eprintln!(
+                "{inst:?} {f} Hz: measured {:.2} Hz ({:.2} %)",
+                r.fundamental_hz,
+                err * 100.0
+            );
+            assert!(
+                err < 0.03,
+                "{inst:?} {f}: got {} ({:.2} %)",
+                r.fundamental_hz,
+                err * 100.0
+            );
+            assert!(r.n_pitched >= 8, "{}", r.n_pitched);
+            assert!(r.confidence > 0.5, "{}", r.confidence);
+        }
+    }
+
+    #[test]
+    fn kick_glide_is_detected() {
+        let r = run(DrumSpec::kick(50.0), Instrument::Kick);
+        // Starts ~30 % sharp, averaged over 2-32 ms: clearly above the settled pitch.
+        assert!(r.glide_cents > 100.0, "glide {}", r.glide_cents);
+        let mut flat = DrumSpec::kick(50.0);
+        flat.glide = 0.0;
+        let r2 = run(flat, Instrument::Kick);
+        assert!(r2.glide_cents.abs() < 60.0, "flat glide {}", r2.glide_cents);
+    }
+
+    #[test]
+    fn snare_fundamental_ring_and_click() {
+        let r = run(DrumSpec::snare(190.0), Instrument::Snare);
+        assert!(
+            (r.fundamental_hz - 190.0).abs() / 190.0 < 0.03,
+            "{}",
+            r.fundamental_hz
+        );
+        assert!(
+            (r.resonance_hz - 190.0).abs() / 190.0 < 0.03,
+            "{}",
+            r.resonance_hz
+        );
+        // Body t60 350 ms.
+        assert!(
+            (r.ring_t60_ms - 350.0).abs() / 350.0 < 0.2,
+            "ring {}",
+            r.ring_t60_ms
+        );
+        let mut ringy = DrumSpec::snare(190.0);
+        ringy.t60_s = 0.9;
+        let r2 = run(ringy, Instrument::Snare);
+        assert!(
+            r2.ring_t60_ms > 1.8 * r.ring_t60_ms,
+            "{} vs {}",
+            r2.ring_t60_ms,
+            r.ring_t60_ms
+        );
+        let mut dull = DrumSpec::snare(190.0);
+        dull.click_amp = 0.02;
+        dull.wires.0 = 0.05;
+        let r3 = run(dull, Instrument::Snare);
+        assert!(
+            r3.click_db < r.click_db - 6.0,
+            "{} vs {}",
+            r3.click_db,
+            r.click_db
+        );
+        assert_eq!(r.note.name, "F#3");
+        assert!(
+            r.level_sd_db < 2.5 && r.pitch_sd_cents < 10.0,
+            "{} {}",
+            r.level_sd_db,
+            r.pitch_sd_cents
+        );
+    }
+
+    #[test]
+    fn intervals_between_toms() {
+        let iv = tom_intervals(&[98.0, 196.0, 146.83]);
+        assert_eq!(iv.len(), 2);
+        assert!(
+            (iv[0] - 5.0).abs() < 0.05 && (iv[1] - 7.0).abs() < 0.05,
+            "{iv:?}"
+        );
+    }
+}

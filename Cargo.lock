@@ -754,6 +754,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mix-setup"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "realfft",
+ "wing-blocks",
+]
+
+[[package]]
 name = "mix-sim"
 version = "0.1.0"
 dependencies = [

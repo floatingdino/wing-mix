@@ -9,6 +9,7 @@ members = [
     "crates/mix-sim",
     "crates/mix-testsim",
     "crates/mix-analysis",
+    "crates/mix-setup",
     "crates/mix-capture",
     "crates/mix-fixtures",
     "crates/mix-reference",
@@ -84,6 +85,9 @@ opt-level = 2
 [profile.dev.package.mix-sources]
 opt-level = 2
 [profile.dev.package.mix-analysis]
+opt-level = 2
+# Per-instrument setup analysis (M073): FFT-heavy ground-truth tests over seconds of synthetic audio.
+[profile.dev.package.mix-setup]
 opt-level = 2
 [profile.dev.package.rustfft]
 opt-level = 2
