@@ -9,6 +9,8 @@ scaffolding/IO/GUI (see `model:` in each task), (6) update this file.
 ## In flight
 | Task | Agent | Model | Branch | Started |
 |---|---|---|---|---|
+| M072 | ae4204c9 | opus | task/M072 | 2026-12-20 |
+| M073 | aed91380 | opus | task/M073 | 2026-12-20 |
 
 ## Decisions log
 - 2026-10-30: Rust workspace + SwiftUI app + daemon/control.sock, mirroring wing-simulator. Reuse wing-simulator
@@ -22,3 +24,4 @@ scaffolding/IO/GUI (see `model:` in each task), (6) update this file.
 - 2026-10-31: decision — stereo pairs may spread to full L/R within the remit envelope (mono keeps ±50); implemented in M039.
 - 2026-10-31: rule: after each push check `gh run list -L 1` on the next tick; CI was red for 55 runs unnoticed (M066).
 - 2026-10-31: rule: require a green CI run on the task branch before merging (M071 was merged untested on Linux).
+- 2026-12-20: user asked for fine stems (drumsep etc.) + per-channel setup feedback: M072-M076. Weight downloads for the fine cascade need the user's go-ahead (asked once M072 lists sources/sizes).
