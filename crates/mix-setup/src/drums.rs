@@ -2,9 +2,10 @@
 //!
 //! Per hit ([`crate::onsets`]):
 //! - **Fundamental**: Hann-windowed, zero-padded (2^16) power spectrum of the body (peak + 40 ms .. + 340 ms,
-//!   past the pitch glide); the lowest spectral peak within 12 dB of the strongest peak in the instrument's
-//!   range (and 6 dB above the range's median, so wire/bleed noise is not taken for a mode, and 3 dB above its
-//!   own flanks within an octave, so ripple on a broad body hump is not either), parabolically interpolated.
+//!   past the pitch glide; snare: + 20 .. + 120 ms, before the toms' sympathetic ring takes over); the lowest
+//!   spectral peak within 12 dB of the strongest peak in the instrument's range (and 6 dB above the range's
+//!   median, so wire/bleed noise is not taken for a mode, and 3 dB above its own flanks within an octave, so
+//!   ripple on a broad body hump is not either), parabolically interpolated.
 //!   Membrane overtones (1.59, 2.14 × f0) are weaker and higher, so the lowest strong peak is the (0,1) mode the
 //!   drum is tuned by.
 //! - **Attack pitch / glide**: interpolated zero crossings of the hit band-passed around the settled pitch over
@@ -24,10 +25,16 @@ use crate::onsets::Hit;
 use crate::util::{bandpass, median, parabolic, pow_db, std_dev, Fft};
 use crate::Instrument;
 
-/// Body window start after the peak (s).
-const BODY_START_S: f32 = 0.04;
-/// Body window length (s).
-const BODY_LEN_S: f32 = 0.3;
+/// Body window (start after the peak, length; s). Kick and toms: past the pitch glide. Snare: early and short
+/// (M076, real multitrack): a snare's own fundamental is gone within ~150 ms, and later the snare mic's spectrum
+/// is the toms ringing in sympathy (136 Hz in the snare mic, the rack tom's pitch, against 175 Hz 20-120 ms after
+/// the hit and 181 Hz in the FOH mix's snare).
+fn body_window(i: Instrument) -> (f32, f32) {
+    match i {
+        Instrument::Snare => (0.02, 0.1),
+        _ => (0.04, 0.3),
+    }
+}
 const NFFT: usize = 1 << 16;
 
 /// Per-hit tuning measurement.
@@ -256,7 +263,8 @@ pub fn analyse(
     let mut fft = Fft::new(NFFT);
     let df = fs / NFFT as f32;
     let mut p = Vec::new();
-    let body_w = crate::util::hann((BODY_LEN_S * fs) as usize);
+    let (body_start, body_len) = body_window(inst);
+    let body_w = crate::util::hann((body_len * fs) as usize);
     let mut out = Vec::with_capacity(hits.len());
     for h in hits {
         let mut ht = HitTuning {
@@ -269,7 +277,7 @@ pub fn analyse(
             click_db: f32::NAN,
             prominence_db: 0.0,
         };
-        let bs = h.peak + (BODY_START_S * fs) as usize;
+        let bs = h.peak + (body_start * fs) as usize;
         let be = (bs + body_w.len()).min(h.end);
         if be > bs + (0.08 * fs) as usize {
             let w = crate::util::hann(be - bs);

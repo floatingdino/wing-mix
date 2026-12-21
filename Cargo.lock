@@ -760,6 +760,7 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "mix-core",
+ "mix-fixtures",
  "realfft",
  "wing-blocks",
 ]
