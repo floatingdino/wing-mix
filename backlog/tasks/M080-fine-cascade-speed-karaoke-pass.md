@@ -2,10 +2,10 @@
 id: M080
 title: Fine cascade speed (karaoke pass)
 stage: S4
-status: todo
-owner: -
+status: review
+owner: claude (sonnet)
 depends: [M076]
-branch: -
+branch: task/M080
 model: sonnet
 ---
 
@@ -23,3 +23,13 @@ No new model downloads.
 
 ## Log
 - 2026-12-21 coordinator: created from M076 objections (docs/milestones/setup-feedback.md).
+- 2026-12-21 M080 agent: done. Per-pass `params` (overlap, segment_size, batch_size, precision) in cascades.json, applied
+  by separator_backend.mdxc_params/_separator. Karaoke pass: overlap 4 -> 2 + fp16; drums pass: overlap 4 -> 2; root
+  unchanged. Cascade 0.70/0.86/1.00x -> 0.53/0.58/0.58x realtime (I Know / Show / Holy, machine under heavy load),
+  lead/backing levels within 0.2 dB, bleed within 1 dB, peak RSS unchanged (root pass). Table + method in
+  docs/milestones/setup-feedback.md "M080: cascade speed". Dropped: silence skipping on the vocal stem (<= 7 % skippable),
+  smaller segment (moved Show's quiet backing 4 dB), root overlap 1 / fp16 (quality / +0.7 GB).
+  Files: tools/stems/wingmix_stems/{cascades.json,separator_backend.py}, tools/stems/tests/test_cascade.py,
+  docs/milestones/setup-feedback.md, docs/research/stems-fine.md. Test: `cd tools/stems && python3 -m unittest discover -s tests`,
+  `make check`. Note: the cascade spec is in the stem cache key, so cached fine stems are recomputed once.
+  Proposed follow-up: root-pass memory (RSS 1.5 GB + 7.4 MB/s of audio).

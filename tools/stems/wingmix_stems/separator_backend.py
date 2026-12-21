@@ -39,11 +39,31 @@ def _device():
     return "cpu"
 
 
-def _separator(out_dir):
+def mdxc_params(params):
+    """Separator `mdxc_params` from a pass's optional ``params`` (M080): ``overlap`` (prediction windows per chunk),
+    ``segment_size`` (model frames per chunk; replaces the model's own `dim_t`, so a smaller value means shorter
+    chunks), ``batch_size``. Anything left out keeps the model's yaml value."""
+    params = params or {}
+    seg = params.get("segment_size")
+    return {
+        "segment_size": int(seg) if seg else 256,
+        "override_model_segment_size": bool(seg),
+        "batch_size": params.get("batch_size"),
+        "overlap": params.get("overlap"),
+        "pitch_shift": 0,
+    }
+
+
+def _separator(out_dir, params=None):
     import logging
 
     from audio_separator.separator import Separator
 
+    extra = {}
+    if (params or {}).get("precision") == "autocast":
+        extra["use_autocast"] = True
+    elif (params or {}).get("precision") == "fp16":
+        extra["use_native_fp16"] = True
     return Separator(
         log_level=logging.WARNING,
         model_file_dir=model_dir(),
@@ -53,6 +73,8 @@ def _separator(out_dir):
         normalization_threshold=1.0,  # input is pre-scaled to a 0.5 peak, so this never rescales a stem
         amplification_threshold=0.0,
         sample_rate=44100,
+        mdxc_params=mdxc_params(params),
+        **extra,
     )
 
 
@@ -69,7 +91,7 @@ def fetch_weights(cascade_name):
 
 def run_pass(p, input_wav, pass_dir, device, progress):
     """Runs model `p["model"]` on `input_wav`; returns ({model stem name: wav}, version, device)."""
-    sep = _separator(pass_dir)
+    sep = _separator(pass_dir, p.get("params"))
     sep.load_model(model_filename=p["model"])
     progress(0.1)
     files = sep.separate(input_wav)
