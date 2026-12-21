@@ -15,7 +15,10 @@ Code: `mix_engine::setup` (report), `mix_setup` (measurements), `mix_stems::setu
 other) with `mix_setup` over its loudest 90 s, plus its dynamics per reference section. The results
 are stored in the target profile (`StemTargets.setup`) and cached with it; the provider id carries
 `+setup<version>`, so a measurement change re-measures. Each stem's measurement is scaled by its M072 quality
-(bleed and presence): a stem below the confidence floor (0.3) is never compared.
+(bleed and presence): a stem below the confidence floor (0.3) is never compared. Bleed is judged per 3 s window
+and ERB band (M076): energy in cells where the siblings are 10 dB louder is leakage, so a part that plays now and
+then (toms, backing vocals) or sits a little under a sibling is not mistaken for bleed; presence uses the stem's
+loud windows (p90 level).
 
 **Your side.** One measurement per channel you can hear in isolation: a multitrack tap / direct out (input tap,
 before processing) or a solo capture (M062, after processing). The channel's mix-sources role picks the reference
@@ -35,17 +38,18 @@ Thresholds below are at scrutiny 1.0; they scale with `SetupConfig::scrutiny` (M
 
 | Kind | Measured | Flagged when | Suggested change | Actuation |
 |---|---|---|---|---|
-| Drum tuning | fundamental (Hz, note) from the hits | > 1 semitone (snare 1.5) apart | "tune up/down ~N semitones" | advisory |
+| Drum tuning | fundamental (Hz, note) from the hits | > 1 semitone (snare 1.5) apart; > 6 semitones: "too far to retune, shape with EQ" at half confidence (toms: not compared, the stem mixes every tom) | "tune up/down ~N semitones" | advisory |
 | Drum damping | ring time (T60 of the fundamental) | > 2× longer or shorter | more / less damping (or gate release) | advisory |
-| Trim | peak, true peak, active RMS at the input | > 3 dB from the preamp target (−18 dBFS average, peaks < −6 dBFS) | `in/trim` (remit envelope: 6 dB per step) | actuatable |
+| Trim | peak, true peak, active RMS at the input | > 3 dB from the preamp target (−18 dBFS average, peaks < −6 dBFS); trimming up stops at −12 dBFS peaks | `in/trim` (remit envelope: 6 dB per step) | actuatable |
+| Idle input | input peak < −40 dBFS (a source that did not play: bleed only) | always | "barely any signal: check the gain while it plays"; nothing else compared | advisory |
 | Trim (processed) | true peak after processing | > −0.5 dBTP | lower trim/makeup | advisory |
 | Low cut | energy below the reference's low corner, relative to the body | > 6 dB more (or less with your low cut far above the corner) | `filter/lowcut.on/freq` at 0.6 × corner (≤ 250 Hz) | actuatable |
-| EQ | 1/6-octave long-term spectrum difference, level-matched above the low corner, fitted with up to 3 bands + shelves | weighted RMS > 1.5 dB; each band ≥ 2 dB | shelf / bell on the nearest free or matching band; boosts capped at +6 dB | actuatable |
+| EQ | 1/6-octave long-term spectrum difference, level-matched above the low corner, fitted with up to 3 bands + shelves (cuts ≤ 12 dB, boosts ≤ 6 dB inside the fit, no two same-sign bells within half an octave) | weighted RMS > 1.5 dB; each band ≥ 2 dB; not above 12 dB RMS (too different: a note), confidence × 6 / RMS above 6 dB | shelf / bell on the nearest free or matching band | actuatable |
 | Compressor | compression score (level-dependent crest), gain-reduction proxy, crest | score differs by > 0.25 | on/ratio/threshold | actuatable |
 | Compressor attack | transient-to-body ratio | > 3 dB | slower / faster attack | actuatable |
 | Gate (drums) | floor between hits, truncated tails | reference gated and yours bleeds ≥ 10 dB higher, or yours chopped where the reference rings | gate on/threshold/range/release | actuatable |
-| Drive | drive class (clean / edge / crunch / high-gain) and score | score differs by > 0.2 | more / less amp gain ("don't fix this with EQ") | advisory |
-| Reverb | RT60, per-band RT60 (damping), pre-delay, direct-to-reverb | decay ratio > 1.3, pre-delay > 15 ms, damping > 1 octave, D/R > 3 dB (wet capture) | FX slot decay / pre-delay / damping, send level; send on if a reverb is reachable but off | actuatable (FX params conditional in the default remit) |
+| Drive | drive class (clean / edge / crunch / high-gain) and score | score differs by > 0.2; guitars and bass only (a bass DI only towards more drive) | more / less amp gain ("don't fix this with EQ") | advisory |
+| Reverb | RT60, per-band RT60 (damping), pre-delay, direct-to-reverb | decay ratio > 1.3, pre-delay > 15 ms, damping > 1 octave, D/R > 3 dB (wet capture); not for kick and bass (kept dry) | FX slot decay / pre-delay / damping, send level; send on if a reverb is reachable but off | actuatable (FX params conditional in the default remit) |
 | Delay | time (as a note value), feedback, repeat HF loss | time > 3 % off the note at the live tempo, feedback > 15 %, filter | FX slot time / feedback / high cut | actuatable (conditional) |
 
 Notes:
@@ -119,6 +123,8 @@ AdviceItem { id, kind, strip, title, detail, evidence: [{ what, reference, yours
   **Dismiss**, or an **Advisory** badge with the reason), an FX section, and **Separate finely**, which re-loads the
   reference with stems when the fine profile is installed and otherwise explains the install
   (`tools/stems/install.sh --profile fine --approved`, about 1.3 GB, nothing downloaded without it).
-- **CLI:** `wing-mix-cli setup-report <reference> --multitrack <dir> [--scene <snap>] [--format md|json]`.
+- **CLI:** `wing-mix-cli setup-report <reference> --multitrack <dir> [--scene <snap>] [--format md|json]
+  [--measurements FILE]` (`--measurements`: every measured channel's summary as JSON, the numbers behind the
+  report). Strips peaking below −60 dBFS are skipped as silent. Real-fixture results: docs/milestones/setup-feedback.md.
 - Applying: closed loop while autopilot runs, else one actuator move per item; EQ boosts and trims are split to the
   safety per-move limit (a +6 dB boost is two +3 dB moves), so a large correction takes two moves and a re-measure.

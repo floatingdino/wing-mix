@@ -719,6 +719,14 @@ fn trim_both_directions_and_nominal_without_stems() {
                 );
                 let v = f64_of(change(tr[0], "in/trim"));
                 assert_eq!(v > 0.0, d == "up", "{v}");
+                if d == "up" {
+                    // M076: up only to -12 dBFS peaks
+                    assert!(
+                        v <= f64::from(-12.0 - y.gain.true_peak_dbtp) + 1e-3,
+                        "{v} {:?}",
+                        y.gain
+                    );
+                }
                 // the remit envelope (6 dB per session) clamps big trims
                 assert!(v.abs() <= 6.0 + 1e-9, "{v}");
             }
@@ -1829,4 +1837,66 @@ fn eq_needs_comparable_spectra() {
     let small = conf_of(&[pk(2500.0, 6.0)]);
     let big = conf_of(&[pk(300.0, 12.0), pk(3000.0, -12.0)]);
     assert!(small > 0.0 && big > 0.0 && big < small, "{big} vs {small}");
+}
+
+/// M076: a kick mic peaking at -10.5 dBFS (average -32) was told "trim up 5 dB" (to -6 dBFS peaks) from one song;
+/// trimming up stops at -12 dBFS peaks, so a source already peaking around -10 dBFS is left alone.
+#[test]
+fn no_trim_up_into_the_last_12_db() {
+    let one = melodic("lead_vocal", 1.0);
+    let g = 10f32.powf((-10.0 - one.gain.true_peak_dbtp) / 20.0);
+    let y = melodic("lead_vocal", g);
+    assert!((y.gain.true_peak_dbtp + 10.0).abs() < 0.5, "{:?}", y.gain);
+    assert!(y.gain.recommended_trim_db > 3.0, "{:?}", y.gain);
+    let r = run(
+        &c_default(),
+        None,
+        &[chan(VOX, "Vox", "lead_vocal", CaptureTap::Input, y)],
+        &SetupConfig::default(),
+    );
+    assert!(items_of(&r, AdviceKind::Trim).is_empty(), "{r:#?}");
+}
+
+/// M076 (real multitrack): the snare mic's pitch (139 Hz) sat on the rack tom's (136 Hz) while the same snare read
+/// 181 Hz in the FOH mix: the tom rings in the snare mic. Such a snare reading is not compared; on its own it is.
+#[test]
+fn snare_pitch_on_a_toms_is_not_compared() {
+    let drum = |spec: synth::DrumSpec, role: &str| {
+        let x = synth::drum_track(&spec, FS, 6.0, 0.5, 2);
+        capture(&[&x], FS, role, Some(120.0))
+    };
+    let t = targets(vec![(
+        StemKind::Snare,
+        stem(drum(synth::DrumSpec::snare(181.0), "snare")),
+    )]);
+    let snare = chan(
+        SNARE,
+        "Snare",
+        "snare_top",
+        CaptureTap::Processed,
+        drum(synth::DrumSpec::snare(139.0), "snare_top"),
+    );
+    let tom = chan(
+        6,
+        "Tom 1",
+        "tom_rack",
+        CaptureTap::Processed,
+        drum(synth::DrumSpec::tom(136.0), "tom_rack"),
+    );
+    let c = c_default();
+    let alone = run(&c, Some(&t), &[snare.clone()], &SetupConfig::default());
+    assert!(
+        alone
+            .item("setup:input.5:drum.tuning")
+            .is_some_and(|i| i.title.contains("tune up")),
+        "{alone:#?}"
+    );
+    let both = run(&c, Some(&t), &[snare, tom], &SetupConfig::default());
+    assert!(both.item("setup:input.5:drum.tuning").is_none());
+    let ch = both.channels.iter().find(|c| c.name == "Snare").unwrap();
+    assert!(
+        ch.notes.iter().any(|n| n.contains("Tom 1")),
+        "{:?}",
+        ch.notes
+    );
 }

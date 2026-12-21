@@ -18,6 +18,8 @@ use crate::plan::StripSettings;
 
 /// Sample rate of the analytic EQ curves.
 const FS: f32 = 48_000.0;
+/// A snare pitch within this of a tom channel's (cents) is that tom's sympathetic ring.
+const SYMPATHETIC_CENTS: f32 = 50.0;
 /// Largest EQ boost advised (dB): cut before boost.
 const MAX_BOOST_DB: f32 = 6.0;
 
@@ -130,6 +132,8 @@ fn level_offset_db(c: &ChannelCapture, set: &StripSettings) -> f32 {
 /// song without drums peaked at -43..-56 dBFS against -10..-20 when played), or one so far down that its gain
 /// needs checking by hand. Its spectrum, tuning and dynamics are the bleed's: nothing is compared.
 const IDLE_PEAK_DBFS: f32 = -40.0;
+/// Trim up only as far as input peaks at this level (headroom for louder passages than the capture).
+const TRIM_UP_PEAK_DBFS: f32 = -12.0;
 
 fn idle(c: &ChannelCapture) -> bool {
     c.tap == CaptureTap::Input && c.summary.gain.peak_dbfs < IDLE_PEAK_DBFS
@@ -140,8 +144,17 @@ fn trim(ctx: &Ctx<'_>, c: &ChannelCapture, set: &StripSettings, adv: &mut Channe
     let s = ctx.s();
     match c.tap {
         CaptureTap::Input => {
-            let rec = g.recommended_trim_db;
-            if rec.abs() <= th::TRIM_DB * s || !rec.is_finite() {
+            // up only as far as peaks at -12 dBFS: one capture (a song, a verse) is rarely the loudest moment of
+            // the show (M076: a vocal peaking at -28 dBFS in a quiet song peaked at -18 in a loud one, so "trim up
+            // to -6 dBFS peaks" from the quiet song would clip in the loud one); down to the -6 dBFS target
+            let rec = if g.recommended_trim_db > 0.0 {
+                g.recommended_trim_db
+                    .min(TRIM_UP_PEAK_DBFS - g.true_peak_dbtp)
+                    .max(0.0)
+            } else {
+                g.recommended_trim_db
+            };
+            if !idle(c) && (rec.abs() <= th::TRIM_DB * s || !rec.is_finite()) {
                 return;
             }
             if idle(c) {
@@ -152,7 +165,7 @@ fn trim(ctx: &Ctx<'_>, c: &ChannelCapture, set: &StripSettings, adv: &mut Channe
                     title: format!(
                         "{}: barely any signal (peaks {:.1} dBFS): idle during the capture, or the gain is far too \
                          low ({:+.0} dB to the preamp target): check it while it plays",
-                        c.name, g.peak_dbfs, rec
+                        c.name, g.peak_dbfs, g.recommended_trim_db
                     ),
                     detail: "a source that did not play only shows bleed; trim it from a capture where it plays"
                         .into(),
@@ -193,7 +206,8 @@ fn trim(ctx: &Ctx<'_>, c: &ChannelCapture, set: &StripSettings, adv: &mut Channe
                 strip: c.strip.clone(),
                 title,
                 detail: "gain staging is reference-free: the preamp/trim should put the source near -18 dBFS \
-                         average and below -6 dBFS peak before any processing"
+                         average and below -6 dBFS peak before any processing; trimming up stops at -12 dBFS \
+                         peaks (headroom for louder passages than the capture)"
                     .into(),
                 evidence: vec![
                     Evidence::num("peak", None, Some(g.peak_dbfs as f64), "dBFS"),
@@ -266,6 +280,27 @@ fn drum(ctx: &Ctx<'_>, c: &ChannelCapture, stem: &StemSetup, factor: f32, adv: &
         r.fundamental_hz, r.note, y.fundamental_hz, y.note
     ));
     let tom_far = toms && st.abs() > th::MAX_RETUNE_ST;
+    // M076 (real multitrack): the snare mic read 139 Hz, the rack tom next to it 136 Hz; the FOH snare (the same
+    // drum) read 181 Hz. A snare pitch on top of a tom's is the tom ringing in sympathy in the snare mic.
+    let sympathetic = (inst == Instrument::Snare)
+        .then(|| {
+            ctx.input.channels.iter().find_map(|o| {
+                let d = o.summary.drum.as_ref()?;
+                let ti = Instrument::from_name(&o.summary.instrument);
+                (matches!(ti, Instrument::Tom | Instrument::FloorTom)
+                    && (1200.0 * (y.fundamental_hz / d.fundamental_hz).log2()).abs()
+                        < SYMPATHETIC_CENTS)
+                    .then(|| (o.name.clone(), d.fundamental_hz))
+            })
+        })
+        .flatten();
+    if let Some((tom, f)) = &sympathetic {
+        adv.notes.push(format!(
+            "snare pitch reading ({:.0} Hz) sits on {tom}'s ({f:.0} Hz): likely that tom ringing in the snare mic; \
+             tuning not compared",
+            y.fundamental_hz
+        ));
+    }
     if tom_far {
         // the toms stem holds every tom (its median pitch): a rack tom an octave above it is not out of tune
         adv.notes.push(format!(
@@ -274,7 +309,7 @@ fn drum(ctx: &Ctx<'_>, c: &ChannelCapture, stem: &StemSetup, factor: f32, adv: &
             r.fundamental_hz, y.fundamental_hz
         ));
     }
-    if st.abs() > lim && st.is_finite() && !tom_far {
+    if st.abs() > lim && st.is_finite() && !tom_far && sympathetic.is_none() {
         let dir = if st < 0.0 { "down" } else { "up" };
         // beyond a few semitones a head cannot get there (slack or choked): a different drum, or a layered /
         // sampled reference; say so rather than "tune down 10 semitones", and trust it less (M076)
