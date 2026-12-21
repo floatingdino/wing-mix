@@ -30,6 +30,57 @@ def save(path, sr, sig):
         wavio.write_wav_f32(path, sr, sig)
 
 
+def info(path):
+    """Returns (sample_rate, channels, frames) without reading the samples."""
+    if _np is not None:
+        i = _sf.info(path)
+        return i.samplerate, i.channels, i.frames
+    return wavio.wav_info(path)
+
+
+def read_range(path, start, stop):
+    """Frames [start, stop) of a file as a (channels x frames) signal."""
+    if _np is not None:
+        data, _ = _sf.read(path, start=start, stop=stop, dtype="float32", always_2d=True)
+        return _np.ascontiguousarray(data.T)
+    return wavio.read_wav_range(path, start, stop)[2]
+
+
+class Writer:
+    """Appends (channels x frames) blocks to a float32 WAV file (bounded memory for long stems)."""
+
+    def __init__(self, path, sr, channels):
+        if _np is not None:
+            self._f = _sf.SoundFile(path, "w", samplerate=sr, channels=channels, subtype="FLOAT", format="WAV")
+        else:
+            self._f = wavio.WavWriter(path, sr, channels)
+
+    def write(self, sig):
+        if _np is not None:
+            self._f.write(_np.asarray(sig, dtype=_np.float32).T)
+        else:
+            self._f.write(sig)
+
+    def close(self):
+        self._f.close()
+
+
+def crop(sig, start, stop):
+    """Frames [start, stop) of a signal."""
+    if _np is not None:
+        return sig[:, start:stop]
+    return [c[start:stop] for c in sig]
+
+
+def crossfade(a, b, fade_in):
+    """``a * (1 - w) + b * w`` per frame (``w`` = ``fade_in``, one weight per frame; the weights sum to 1, so equal
+    inputs come out unchanged)."""
+    if _np is not None:
+        w = _np.asarray(fade_in, dtype=_np.float32)
+        return a * (_np.float32(1.0) - w) + b * w
+    return [[x * (1.0 - w) + y * w for x, y, w in zip(ca, cb, fade_in)] for ca, cb in zip(a, b)]
+
+
 def channels(sig):
     return len(sig)
 

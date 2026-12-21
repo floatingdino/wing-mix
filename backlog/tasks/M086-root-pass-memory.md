@@ -2,10 +2,10 @@
 id: M086
 title: Bound the fine cascade root-pass memory
 stage: S4
-status: todo
-owner: -
+status: in_progress
+owner: agent-M086
 depends: []
-branch: -
+branch: task/M086
 model: sonnet
 ---
 
@@ -20,3 +20,8 @@ within 1 dB). Measure on the three fixtures/mixes songs; outputs outside the rep
 
 ## Log
 - 2026-12-21 coordinator: created from M080/M084 (milestone follow-up 1).
+- 2026-12-22 agent: audio-separator 0.49.1 has `chunk_duration` but it splits with pydub and concatenates without
+  overlap or crossfade (clicks/edge artefacts at every boundary, int PCM via pydub), so not used. Implemented own
+  chunking in cascade.py (`chunk` in the spec, plan_chunks, raised-cosine crossfade, stems streamed to disk, gain and
+  groups applied block-wise; separator_backend keeps the model loaded across chunks via `open_pass`). Tests in
+  tools/stems/tests/test_chunking.py. Next: before/after RSS and stem-difference measurements.

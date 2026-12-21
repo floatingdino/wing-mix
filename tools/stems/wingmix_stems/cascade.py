@@ -9,14 +9,20 @@ Level handling: the pass input is pre-scaled to a 0.5 peak (backends that normal
 the outputs are scaled back, then by the least-squares gain that makes them sum to the input (clamped to x0.25..4;
 reported per pass). Children therefore keep their level relative to the mix.
 
+Chunking (M086): a spec may carry ``"chunk": {"seconds": S, "overlap_s": O}``. Every pass then separates inputs
+longer than S seconds in chunks of at most S seconds that share O seconds with their neighbours, crossfaded over the
+overlap (raised cosine), and streams stems to disk, so peak memory no longer grows with the song (the BS-Roformer root
+pass held ~7.4 MB per second of audio). Inputs up to S seconds are separated in one piece, as before.
+
 Failure policy: a failing root pass fails the request; a failing child pass is recorded in ``failed`` and its parent
-stem is kept as is. Passes run one at a time (bounded peak memory: one model and one stem in RAM).
+stem is kept as is. Passes run one at a time (bounded peak memory: one model and one chunk in RAM).
 
 Result: ``{"stems": {path: wav}, "tree": {parent: [children]}, "models": {pass_id: {...}}, "failed": {pass_id:
 msg}, "passes": [{id, model, version, device, elapsed_s, ok, gain}]}``; the root's parent key is ``""``.
 """
 
 import json
+import math
 import os
 import time
 
@@ -53,57 +59,178 @@ def _safe(path):
     return path.replace("/", "__")
 
 
-def _run_one(backend, p, src_wav, out_dir, device, sub):
-    """Runs one pass; returns ({tree_path: wav}, info)."""
-    pass_dir = os.path.join(out_dir, "pass-" + p["id"])
-    os.makedirs(pass_dir, exist_ok=True)
-    sr, x = audioops.load(src_wav)
-    pk = audioops.peak(x)
-    pre = INPUT_PEAK / pk if pk > 1e-9 else 1.0
-    scaled = os.path.join(pass_dir, "input.wav")
-    audioops.save(scaled, sr, audioops.scale(x, pre))
-    raw, version, used = backend.run_pass(p, scaled, pass_dir, device, sub)
-    raw = {k.lower(): v for k, v in raw.items()}
-    outputs = p["outputs"]
-    missing = [n for n in outputs if n.lower() not in raw]
-    if missing:
-        raise RuntimeError("pass %s: model produced no %s (got %s)" % (p["id"], missing, sorted(raw)))
-    sums = {}
-    for name, path in outputs.items():
-        _, s = audioops.load(raw[name.lower()])
-        s = audioops.fit(s, x)
-        sums[path] = audioops.add(sums[path], s) if path in sums else s
-    for path in sums:
-        sums[path] = audioops.scale(sums[path], 1.0 / pre)
-    total = None
-    for s in sums.values():
-        total = s if total is None else audioops.add(total, s)
-    den = audioops.dot(total, total)
-    gain = audioops.dot(x, total) / den if den > 1e-12 else 1.0
-    gain = min(max(gain, 0.25), 4.0)
-    for path, s in list(sums.items()):
-        sums[path] = audioops.scale(s, gain)
-    for parent, children in (p.get("group") or {}).items():
-        g = None
-        for c in children:
-            g = sums[c] if g is None else audioops.add(g, sums[c])
-        sums[parent] = g
-    files = {}
-    for path, s in sums.items():
-        f = os.path.join(out_dir, _safe(path) + ".wav")
-        audioops.save(f, sr, s)
-        files[path] = f
-    if os.environ.get("WINGMIX_STEMS_KEEP_PASSES") != "1":
-        for fn in os.listdir(pass_dir):
+BLOCK = 1 << 20  # frames per block for the streaming passes over a whole stem
+
+
+def chunk_frames(spec, sr):
+    """(chunk, overlap) in frames from the spec's optional ``chunk`` ({"seconds", "overlap_s"}); (0, 0) = never."""
+    c = spec.get("chunk") or {}
+    secs, ov = float(c.get("seconds", 0)), float(c.get("overlap_s", 0))
+    if secs <= 0:
+        return 0, 0
+    chunk, overlap = int(round(secs * sr)), int(round(ov * sr))
+    if not 0 <= overlap <= chunk // 4:
+        raise ValueError("cascade chunk: overlap_s must be at most a quarter of seconds")
+    return chunk, overlap
+
+
+def plan_chunks(n, chunk, overlap):
+    """Frame ranges [(start, stop)] covering 0..n for chunked separation (M086).
+
+    One range (the whole input) when ``n <= chunk`` or chunking is off (``chunk <= 0``). Otherwise k ranges of nearly
+    equal length (at most ``chunk``) where neighbours share exactly ``overlap`` frames (``overlap <= chunk / 4``).
+    """
+    if chunk <= 0 or n <= chunk:
+        return [(0, n)]
+    k = -(-(n - overlap) // (chunk - overlap))
+    step = -(-(n - overlap) // k)
+    out = [(i * step, min(i * step + step + overlap, n)) for i in range(k)]
+    out[-1] = (out[-1][0], n)
+    if any(b - a < 2 * overlap for a, b in out[:-1]) or out[-1][1] - out[-1][0] < overlap:
+        raise ValueError("chunk plan: chunks shorter than their overlaps (n=%d chunk=%d overlap=%d)" % (n, chunk, overlap))
+    return out
+
+
+def fade_in(n):
+    """Raised-cosine fade-in weights over n frames (the fade-out is ``1 - w``, so the pair sums to 1)."""
+    return [math.sin(0.5 * math.pi * (i + 0.5) / n) ** 2 for i in range(n)]
+
+
+def _stream_peak(path, n):
+    pk = 0.0
+    for b in range(0, n, BLOCK):
+        pk = max(pk, audioops.peak(audioops.read_range(path, b, min(n, b + BLOCK))))
+    return pk
+
+
+def _remove_tree(d):
+    for root, dirs, files in os.walk(d, topdown=False):
+        for fn in files:
             try:
-                os.remove(os.path.join(pass_dir, fn))
+                os.remove(os.path.join(root, fn))
             except OSError:
                 pass
-        try:
-            os.rmdir(pass_dir)
-        except OSError:
-            pass
-    return files, {"version": version, "device": used, "gain": round(gain, 4)}
+        for dn in dirs:
+            try:
+                os.rmdir(os.path.join(root, dn))
+            except OSError:
+                pass
+    try:
+        os.rmdir(d)
+    except OSError:
+        pass
+
+
+class _Runner:
+    """One model per pass: the backend's ``open_pass`` (model loaded once for every chunk) or ``run_pass`` per chunk."""
+
+    def __init__(self, backend, p, device):
+        self.backend, self.p, self.device = backend, p, device
+        self.session = backend.open_pass(p, device) if hasattr(backend, "open_pass") else None
+
+    def run(self, input_wav, out_dir, progress):
+        if self.session is not None:
+            return self.session.run(input_wav, out_dir, progress)
+        return self.backend.run_pass(self.p, input_wav, out_dir, self.device, progress)
+
+    def close(self):
+        if self.session is not None:
+            self.session.close()
+
+
+def _run_one(backend, p, src_wav, out_dir, device, sub, chunking=None):
+    """Runs one pass; returns ({tree_path: wav}, info).
+
+    The input is separated in chunks (``plan_chunks``; one chunk for short inputs) whose overlaps are crossfaded
+    (raised cosine, weights summing to 1), and stems are streamed to disk, so peak memory is set by the chunk length,
+    not by the song's (M086). The gain to the input and the coarse groups are then applied block by block.
+    """
+    pass_dir = os.path.join(out_dir, "pass-" + p["id"])
+    os.makedirs(pass_dir, exist_ok=True)
+    sr, nch, n = audioops.info(src_wav)
+    chunk, overlap = chunking(sr) if chunking else (0, 0)
+    chunks = plan_chunks(n, chunk, overlap)
+    pk = _stream_peak(src_wav, n)
+    pre = INPUT_PEAK / pk if pk > 1e-9 else 1.0
+    outputs = p["outputs"]
+    paths = list(dict.fromkeys(outputs.values()))
+    raw_files = {path: os.path.join(pass_dir, "raw-" + _safe(path) + ".wav") for path in paths}
+    writers = {path: audioops.Writer(f, sr, nch) for path, f in raw_files.items()}
+    acc = {"xt": 0.0, "tt": 0.0}
+
+    def emit(segs, x):
+        total = None
+        for path in paths:
+            writers[path].write(segs[path])
+            total = segs[path] if total is None else audioops.add(total, segs[path])
+        acc["xt"] += audioops.dot(x, total)
+        acc["tt"] += audioops.dot(total, total)
+
+    runner = _Runner(backend, p, device)
+    version = used = None
+    tails, w_in = {}, fade_in(overlap) if len(chunks) > 1 else []
+    try:
+        for i, (s, e) in enumerate(chunks):
+            last = i == len(chunks) - 1
+            x = audioops.read_range(src_wav, s, e)
+            cdir = pass_dir if len(chunks) == 1 else os.path.join(pass_dir, "chunk-%03d" % i)
+            os.makedirs(cdir, exist_ok=True)
+            scaled = os.path.join(cdir, "input.wav")
+            audioops.save(scaled, sr, audioops.scale(x, pre))
+
+            def csub(f, i=i):
+                sub((i + min(max(float(f), 0.0), 1.0)) / len(chunks))
+
+            raw, version, used = runner.run(scaled, cdir, csub)
+            raw = {k.lower(): v for k, v in raw.items()}
+            missing = [nm for nm in outputs if nm.lower() not in raw]
+            if missing:
+                raise RuntimeError("pass %s: model produced no %s (got %s)" % (p["id"], missing, sorted(raw)))
+            sums = {}
+            for name, path in outputs.items():
+                _, st = audioops.load(raw[name.lower()])
+                st = audioops.fit(st, x)
+                sums[path] = audioops.add(sums[path], st) if path in sums else st
+            for path in sums:
+                sums[path] = audioops.scale(sums[path], 1.0 / pre)
+            m = e - s
+            head = overlap if i > 0 else 0
+            body_end = m if last else m - overlap
+            if i > 0:
+                emit({path: audioops.crossfade(tails[path], audioops.crop(sums[path], 0, head), w_in)
+                      for path in paths}, audioops.crop(x, 0, head))
+            emit({path: audioops.crop(sums[path], head, body_end) for path in paths},
+                 audioops.crop(x, head, body_end))
+            tails = {path: audioops.crop(sums[path], body_end, m) for path in paths} if not last else {}
+            del sums, x
+            if len(chunks) > 1 and os.environ.get("WINGMIX_STEMS_KEEP_PASSES") != "1":
+                _remove_tree(cdir)
+    finally:
+        runner.close()
+        for w in writers.values():
+            w.close()
+    gain = acc["xt"] / acc["tt"] if acc["tt"] > 1e-12 else 1.0
+    gain = min(max(gain, 0.25), 4.0)
+    groups = p.get("group") or {}
+    files = {path: os.path.join(out_dir, _safe(path) + ".wav") for path in list(paths) + list(groups)}
+    final = {path: audioops.Writer(f, sr, nch) for path, f in files.items()}
+    try:
+        for b in range(0, n, BLOCK):
+            blk = {path: audioops.scale(audioops.read_range(raw_files[path], b, min(n, b + BLOCK)), gain)
+                   for path in paths}
+            for parent, children in groups.items():
+                g = None
+                for c in children:
+                    g = blk[c] if g is None else audioops.add(g, blk[c])
+                blk[parent] = g
+            for path, w in final.items():
+                w.write(blk[path])
+    finally:
+        for w in final.values():
+            w.close()
+    if os.environ.get("WINGMIX_STEMS_KEEP_PASSES") != "1":
+        _remove_tree(pass_dir)
+    return files, {"version": version, "device": used, "gain": round(gain, 4), "chunks": len(chunks)}
 
 
 def run_cascade(backend, spec, input_wav, out_dir, device, progress):
@@ -129,7 +256,7 @@ def run_cascade(backend, spec, input_wav, out_dir, device, progress):
         try:
             if src is None:
                 raise RuntimeError("input stem %r not produced" % p["input"])
-            files, info = _run_one(backend, p, src, out_dir, device, sub)
+            files, info = _run_one(backend, p, src, out_dir, device, sub, lambda sr: chunk_frames(spec, sr))
         except Exception as e:  # noqa: BLE001
             if p["input"] == "mix":
                 raise
@@ -149,7 +276,7 @@ def run_cascade(backend, spec, input_wav, out_dir, device, progress):
             if path not in kids:
                 kids.append(path)
         entry.update(ok=True, elapsed_s=round(time.time() - t0, 3), device=info["device"], gain=info["gain"],
-                     version=info["version"])
+                     version=info["version"], chunks=info["chunks"])
         report.append(entry)
         done_w += w
         progress(min(1.0, done_w / total_w))

@@ -89,17 +89,47 @@ def fetch_weights(cascade_name):
         sep.download_model_and_data(p["model"])
 
 
+class _Session:
+    """One loaded model for every chunk of a pass (M086): `run` separates one file into `out_dir`."""
+
+    def __init__(self, p):
+        self.sep = None
+        self.p = p
+
+    def run(self, input_wav, out_dir, progress):
+        if self.sep is None:
+            self.sep = _separator(out_dir, self.p.get("params"))
+            self.sep.load_model(model_filename=self.p["model"])
+        # as audio-separator's own file chunking does: point the separator and the loaded model at the new dir
+        self.sep.output_dir = out_dir
+        self.sep.model_instance.output_dir = out_dir
+        progress(0.1)
+        files = self.sep.separate(input_wav)
+        out = {}
+        for f in files:
+            path = f if os.path.isabs(f) else os.path.join(out_dir, f)
+            m = STEM_RE.findall(os.path.basename(path))
+            if m:
+                out[m[0].lower()] = path
+        progress(1.0)
+        return out, version(), _device()
+
+    def close(self):
+        self.sep = None
+        import gc
+
+        gc.collect()
+
+
+def open_pass(p, device):
+    """A session that keeps `p["model"]` loaded across the chunks of one pass (see cascade._Runner)."""
+    return _Session(p)
+
+
 def run_pass(p, input_wav, pass_dir, device, progress):
     """Runs model `p["model"]` on `input_wav`; returns ({model stem name: wav}, version, device)."""
-    sep = _separator(pass_dir, p.get("params"))
-    sep.load_model(model_filename=p["model"])
-    progress(0.1)
-    files = sep.separate(input_wav)
-    out = {}
-    for f in files:
-        path = f if os.path.isabs(f) else os.path.join(pass_dir, f)
-        m = STEM_RE.findall(os.path.basename(path))
-        if m:
-            out[m[0].lower()] = path
-    progress(1.0)
-    return out, version(), _device()
+    s = _Session(p)
+    try:
+        return s.run(input_wav, pass_dir, progress)
+    finally:
+        s.close()
