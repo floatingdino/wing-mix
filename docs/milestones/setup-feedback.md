@@ -248,11 +248,12 @@ Directions, checked against the material (fixtures/README.md has no per-song lis
 - ~~Snare ring in the records varies 0.42–0.87 s; damping advice per song will flip-flop.~~ Show median with
   consistency gating, M081.
 - ~~Cascade slower than realtime for full songs in M076 (1.03–1.14×).~~ M080: 0.53–0.58× (see
-  "M080: cascade speed"). Peak RSS (root pass, ~7.5 GB for 10:44) is unchanged.
+  "M080: cascade speed"). ~~Peak RSS (root pass, ~7.5 GB for 10:44) is unchanged.~~ M086: 2.9 GB for the whole
+  cascade on the 10:44 record, independent of length (see "M086: bounded separation memory").
 
 ## Proposed follow-ups
 
-1. Root-pass memory: the BS-Roformer-SW pass sets the peak RSS (1.5 GB + 7.4 MB per second of audio); chunked overlap-add buffers.
+1. ~~Root-pass memory: the BS-Roformer-SW pass sets the peak RSS (1.5 GB + 7.4 MB per second of audio); chunked overlap-add buffers.~~ Done in M086.
 2. ~~Per-tom matching: cluster the toms stem's hits by pitch and match each tom channel to a cluster.~~ Done in M082.
 3. Regularised EQ fit for vocals (penalise opposing shelves, cap band count by comparability).
 4. Low cut from the excess's slope, not only its band edge.
@@ -492,3 +493,52 @@ asks for 24 Hz, I Know for 80 Hz).
 Harness checks pointed at these outputs: `fixture_setup_eq` (`WINGMIX_SETUP_RUNS`), `fixture_setup_show`
 (`WINGMIX_SETUP_SHOW`), `toms_stem` (`WINGMIX_TOMS_STEMS`), `fixture_kit` and mix-sources `real_fixture` (the
 multitrack fixtures) all pass.
+
+## M086: bounded separation memory
+
+Measured on task/M086, 2026-12-22, MacBook Pro M4 Max, MPS, audio-separator 0.49.1, `fixtures/mixes/*.m4a` decoded to
+44.1 kHz float WAV, sidecar run directly (`python -m wingmix_stems` with the installed venv and weights, request
+`model: fine` with the cascade inline; "root" = a spec with only the root pass), `/usr/bin/time -l` for wall time and
+the kernel's maximum RSS. Runs one at a time; other work on the machine (load average 1–6), so times are noisy.
+
+**What changed.** Every pass now separates inputs longer than its chunk in chunks (`cascades.json` `chunk`: 120 s,
+the karaoke pass 240 s) and streams its stems to disk; the least-squares gain and the coarse groups are applied block
+by block (`tools/stems/wingmix_stems/cascade.py`). The chunks are aligned to the model's own overlap-add grid
+(audio-separator's Roformer / MDX23C windows: BS-Roformer-SW 9.3 s windows every 4.6 s, karaoke 23.2 s / 11.6 s,
+DrumSep 3.0 s / 1.5 s, read from the loaded model) and overlap by three grid steps (13.9 s root, 34.8 s karaoke,
+7.4 s drums). Outside one step at each end of an overlap a chunk sees exactly the windows the whole song would, so the
+raised-cosine crossfade over the middle step joins two copies of the unchunked output: the stems are the unchunked
+ones up to float rounding, not just within tolerance. Inputs up to the chunk length are separated in one piece, as
+before (byte-identical in the tests). audio-separator's own `chunk_duration` was not used: it cuts without overlap,
+concatenates the pieces through pydub and would leave a seam every chunk.
+
+| Run | Audio (s) | Chunks | Peak RSS before → after (GB) | Wall time before → after (s) |
+|---|---|---|---|---|
+| I Know That I Know, root | 319 | 3 | 3.79 → 2.56 | 65.5 → 78.7 (back to back at low load: 60.2 → 68.8) |
+| Show me Your Face, root | 497 | 5 | 5.54 → 2.43 | 98.4 → 125.2 |
+| Holy Forever, root | 644 | 7 | 6.80 → 2.35 | 135.9 → 161.3 |
+| Holy Forever, whole cascade | 644 | 7 / 6 / 4 | 7.57 → 2.87 | 307.8 → 370.8 (root 148 → 174, drums 31 → 42, vocals 128 → 155) |
+
+Peak memory is now ~2.4–2.9 GB whatever the length (the root pass on a 116 s chunk, ~1.5 GB of model and runtime
+plus ~7.4 MB per second of chunk); before it was 1.5 GB + 7.4 MB per second of song. The cost is the overlaps, which
+are separated twice: +9 % audio for I Know, +13 % for Holy Forever (6 × 13.9 s), +14–27 % wall time measured. Longer
+chunks trade memory for time (180 s chunks: an estimated ~2.9 GB for the root pass and ~8 % extra audio; not measured).
+
+**Stems against the unchunked run** (the M080 numpy proxy: level relative to the mix on 2.9 s windows, p50 / p90 dB;
+bleed = energy share in (window, band) cells where the siblings are ≥ 10 dB louder; SNR of the chunked stem against
+the unchunked one):
+
+| Run | Stems | Max level change p50 / p90 (dB) | Max bleed change (dB) | SNR (dB) |
+|---|---|---|---|---|
+| I Know That I Know, root | vocals, drums, bass, other, guitar, piano, rest | 0.00 / 0.00 | 0.00 | 166–170 |
+| Show me Your Face, root | same | 0.00 / 0.00 | 0.00 | 164–166 |
+| Holy Forever, root | same | 0.00 / 0.00 | 0.00 | 163–167 |
+| Holy Forever, whole cascade | + kick, snare, toms, hi-hat, cymbals | 0.00 / 0.00 | 0.00 | 133–159 |
+| | + lead, backing (karaoke, fp16) | 0.00 / 0.00 | 0.00 | 73 / 71 |
+
+Well inside the M080 tolerances (levels 0.5 dB, bleed 1 dB). The karaoke pass runs in native fp16, so its rounding
+noise is larger (−71 dB), still 40 dB below the M080 fp16 change itself. For comparison, a first version with 90 s
+chunks, a 6 s overlap and no grid alignment (the model's windows then fall elsewhere in every chunk) changed every
+stem by an SNR of only 9–27 dB, with level changes up to 0.57 dB (I Know's quiet piano, p50 −29 dB), at 2.2 GB.
+
+The `chunk` spec is part of the stem cache key, so cached fine stems are separated once more after this change.

@@ -1,10 +1,11 @@
 {
-  "_comment": "Fine stem cascades (M072). Single source of truth for the sidecar (executes a cascade), install.sh (--profile fine: package pin + every weight URL/size for --dry-run) and mix-stems (embedded at build time; the spec is part of the stem cache key). Pass `outputs` map a model stem name to a tree path ('parent/child'); several model stems mapped to one path are summed. `group` builds a coarse stem as the sum of children (so a 6-stem root still yields the 4-stem coarse view). A pass may carry `params` (M080: `overlap` = prediction windows per chunk, `segment_size` = model frames per chunk, `batch_size`, `precision` = autocast|fp16) overriding the model's own inference settings; they are part of the cache key. A pass whose `input` is a coarse stem runs after the root; if it fails, that coarse stem is kept and the failure is reported. See docs/research/stems-fine.md.",
+  "_comment": "Fine stem cascades (M072). Single source of truth for the sidecar (executes a cascade), install.sh (--profile fine: package pin + every weight URL/size for --dry-run) and mix-stems (embedded at build time; the spec is part of the stem cache key). Pass `outputs` map a model stem name to a tree path ('parent/child'); several model stems mapped to one path are summed. `group` builds a coarse stem as the sum of children (so a 6-stem root still yields the 4-stem coarse view). A pass may carry `params` (M080: `overlap` = prediction windows per chunk, `segment_size` = model frames per chunk, `batch_size`, `precision` = autocast|fp16) overriding the model's own inference settings; they are part of the cache key. `chunk` (M086: `seconds`, `overlap_s`; per spec, a pass may override it) makes every pass separate inputs longer than `seconds` in overlapping chunks crossfaded over `overlap_s`, so peak memory does not grow with the song; shorter inputs run in one piece. A pass whose `input` is a coarse stem runs after the root; if it fails, that coarse stem is kept and the failure is reported. See docs/research/stems-fine.md.",
   "fine": {
     "description": "BS-Roformer-SW 6-stem root (regrouped to vocals/drums/bass/other), MDX23C DrumSep on drums, BS-Roformer karaoke (lead/backing) on vocals",
     "backend": "audio-separator",
     "package": "audio-separator[cpu]==0.49.1",
     "version": "0.49.1",
+    "chunk": {"seconds": 120, "overlap_s": 6},
     "passes": [
       {
         "id": "root",
@@ -42,6 +43,7 @@
         "model": "bs_roformer_karaoke_frazer_becruily.ckpt",
         "weight": 0.38,
         "params": {"overlap": 2, "precision": "fp16"},
+        "chunk": {"seconds": 240, "overlap_s": 6},
         "outputs": {"vocals": "vocals/lead", "instrumental": "vocals/backing"}
       }
     ],
@@ -60,6 +62,7 @@
     "backend": "audio-separator",
     "package": "audio-separator[cpu]==0.49.1",
     "version": "0.49.1",
+    "chunk": {"seconds": 120, "overlap_s": 6},
     "passes": [
       {
         "id": "root",
@@ -103,6 +106,7 @@
         "model": "bs_roformer_karaoke_frazer_becruily.ckpt",
         "weight": 0.15,
         "params": {"overlap": 2, "precision": "fp16"},
+        "chunk": {"seconds": 240, "overlap_s": 6},
         "outputs": {"vocals": "vocals/lead", "instrumental": "vocals/backing"}
       }
     ],
