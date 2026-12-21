@@ -2,7 +2,7 @@
 id: M076
 title: Evaluate fine stems + setup feedback on the real fixtures
 stage: S4
-status: review
+status: done
 owner: agent-M076
 depends: [M074]
 branch: task/M076
