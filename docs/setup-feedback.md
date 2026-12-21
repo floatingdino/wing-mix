@@ -28,6 +28,49 @@ kit, so they are compared for space only). With an input-tap capture the console
 applied to the measurement before comparing (the compressor is not simulated: compressor advice needs a
 processed capture when the compressor is on).
 
+## Channel roles (M079)
+
+The role decides which stem a channel is compared with, so a wrong role is wrong advice. Roles are decided for all
+measured channels together (`mix_sources::Identifier::classify_show`, called by the daemon's and the CLI's
+`measure`) and carried with a confidence (`ChannelCapture.role_confidence`, `role_notes`; `setup_get.report.measured`).
+
+| Cue | What it separates | Measured |
+|---|---|---|
+| Name / tag / icon, colour consensus | most channels (`KICK`, `BASS DI`, `LV`, `BV 2`); `VOX`/`VOC` says "a vocal", not which | strip name |
+| Spectral prototypes (band shares, centroid, flatness, crest, onsets) | instrument family | the capture's descriptor |
+| Pitch track (`mix_sources::pitch`: YIN on the capture decimated to ~6 kHz, 0.5 s windows, two 67 ms frames each) | **keys vs bass**: a bass line has one clear period (aperiodicity < 0.2) in most active frames, at < 180 Hz; chords have one in about a third. The Bass probability is scaled by the monophony (voiced share 0.35 → ×0.15, 0.75 → ×1) and moved to Keys | voiced share, median aperiodicity, f0 p10/p50/p90 |
+| Crest (prototype `guitar/driven`) | a driven guitar DI/modeler (crest 7–8 dB) vs a raw vocal mic (17–25 dB) | crest |
+| Sung share + relative level (`mix_sources::ensemble`) | **lead vs backing** across the vocal channels: score = share of windows sung (voiced, within 12 dB of the channel's own p95) + 0.015 × (input level p90 − the loudest vocal's, ≥ −20 dB). Lead = best when it leads the next by ≥ 20 % of its score; the others are backing | sung share, level p90 |
+
+Spectral centroid was measured too and does not separate lead from backing on the live fixture (the VOX channels sit
+within 0.3 octave of each other), so it is not scored.
+
+**Confidence gate.** A role below `mix_sources::ROLE_CONFIDENT` (0.5) is a guess:
+
+- lead/backing vocal whose part is unclear (several channels sing a similar share at similar levels: called
+  lead/backing at confidence 0.4): compared with the **whole vocals stem** (coarse match 0.6, no part-specific
+  stem) with the note "lead or backing unclear ... set the role for part-specific advice";
+- any other role: compared with its own stem, every item's confidence × (confidence / 0.5, at least 0.3), with the
+  note "role 'keys_synth' is a guess from the audio".
+
+A user-set role is always trusted. A named lead (`LV`) or a set lead makes every other open vocal channel backing.
+
+**Reference side.** When the reference's backing stem sits more than 6 dB (median level re the mix) above its lead
+stem, the karaoke split is not trusted (M076: FOH Show/Holy, a blend of three similar voices, came out backing −5 dB,
+lead −16/−21 dB): lead and backing channels are compared with the whole vocals stem, and the report says so.
+
+**Overrides.** Set a role where detection is wrong or unsure: `setup_set_role` (daemon, persisted per console +
+scene in `setup-roles.json`), the role menu on each channel card (GUI), or `--role STRIP=ROLE` (CLI, repeatable:
+`--role 28=keys_synth --role "VOX 2=lead_vocal"`; STRIP is a name, number or `input.N`, ROLE a mix-sources id or
+`auto`). An override from lead to backing (or any change that measures the same way) re-assembles the daemon's
+report at once; one that changes the measurement (e.g. bass → keys) applies at the next `setup_compute`.
+
+On the live fixture (M079, the six M076 runs): ch 28/29 (unnamed) were `bass_di` in every run and are now
+`keys_synth` (0.71–0.72 in I Know, 0.44–0.53 in Holy / Show: below the gate, so said so); the unnamed ch 33 (crest
+7–8 dB) was `lead_vocal` and is now `electric_guitar` (0.84–0.85; unverified by ear); of VOX 1–3, all `lead_vocal`
+before, VOX 2 is the lead in I Know (0.65) and Show (0.82) and the split is unclear in Holy (0.40, whole vocals
+stem). I Know is borderline: its score margin is ~0.2 and moving the window by 4 s turns it unclear.
+
 The console side is read through the generic surface: strip params (`in/trim`, `filter/lowcut.*`, `eq/*`,
 `dyn/*`, `gate/*`, `send/*`) and FX slot params (`fx.N/param.dcy`, `param.pdel`, `param.damp`, `param.time`,
 `param.feed`, `param.fhc`, ...). The engine never sees WING paths; mix-wing-map does the translation.

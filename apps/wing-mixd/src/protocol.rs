@@ -173,6 +173,17 @@ pub enum Request {
         #[serde(default)]
         wait: bool,
     },
+    /// M079: the channel roles setup feedback uses (detected, with confidence and notes) and the user's overrides.
+    SetupRoles,
+    /// M079: set (or with `role: null` / `"auto"`, clear) one strip's role for setup feedback; persisted per
+    /// console + scene in `setup-roles.json`.
+    SetupSetRole {
+        /// Strip id (`input.28`).
+        strip: String,
+        /// mix-sources role id (`keys_synth`, `lead_vocal`, `backing_vocal`...); `null` / `"auto"` = detect.
+        #[serde(default)]
+        role: Option<String>,
+    },
     /// Turn this connection into an event stream.
     Subscribe,
     /// Shut the daemon down.
@@ -488,6 +499,34 @@ mod tests {
         assert!(Request::parse_line("rm -rf /").is_err());
         assert!(Request::parse_line("").is_err());
         assert_eq!(Request::Undo.name(), "undo");
+        // M079 role override: round trip of the request
+        let (r, _) = Request::parse_line(
+            r#"{"cmd":"setup_set_role","strip":"input.28","role":"keys_synth"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            r,
+            Request::SetupSetRole {
+                strip: "input.28".into(),
+                role: Some("keys_synth".into())
+            }
+        );
+        let back: Request = serde_json::from_value(serde_json::to_value(&r).unwrap()).unwrap();
+        assert_eq!(back, r);
+        let (r, _) =
+            Request::parse_line(r#"{"cmd":"setup_set_role","strip":"input.28","role":null}"#)
+                .unwrap();
+        assert_eq!(
+            r,
+            Request::SetupSetRole {
+                strip: "input.28".into(),
+                role: None
+            }
+        );
+        assert_eq!(
+            Request::parse_line(r#"{"cmd":"setup_roles"}"#).unwrap().0,
+            Request::SetupRoles
+        );
     }
 
     #[test]

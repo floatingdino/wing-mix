@@ -265,6 +265,10 @@ fn setup_flow(stems: Option<&str>) {
         .try_req(json!({"cmd": "setup_dismiss", "item": "setup:nope:x"}))
         .is_err());
 
+    roles_flow(&d);
+    // roles_flow measured again: pick from the current report
+    let all = items(&d.req(json!({"cmd": "setup_get"}))["report"]);
+
     // apply an actuatable, confirmation-free item directly (observe mode): written, journaled, undoable
     let pick = all.iter().find(|i| {
         i["actuation"]["type"] == "actuatable"
@@ -323,6 +327,90 @@ fn setup_flow(stems: Option<&str>) {
     }
     d.req(json!({"cmd": "undo"}));
     d.req(json!({"cmd": "quit"}));
+}
+
+/// M079: role overrides through the socket: listed, set (re-assembled at once when the measurement is unchanged,
+/// else at the next compute), persisted per console + scene, cleared, and used by the next measurement.
+fn roles_flow(d: &Daemon) {
+    let r = d.req(json!({"cmd": "setup_roles"}));
+    let measured = r["measured"].as_array().unwrap().clone();
+    assert!(measured.len() >= 8, "{r}");
+    assert!(r["role_ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|x| x == "keys_synth"));
+    assert!(measured
+        .iter()
+        .all(|m| m["confidence"].is_number() || m["role"].is_null()));
+    assert_eq!(r["overrides"], json!({}));
+    let vox = measured
+        .iter()
+        .find(|m| m["name"] == "VOX")
+        .expect("VOX measured");
+    let vox_id = vox["strip"].as_str().unwrap().to_string();
+    // lead -> backing measures the same way: the report follows at once
+    let s = d.req(json!({"cmd": "setup_set_role", "strip": vox_id, "role": "backing_vocal"}));
+    assert_eq!(s["applies"], "now", "{s}");
+    assert_eq!(s["previous"], Value::Null);
+    let g = d.req(json!({"cmd": "setup_get"}));
+    let ch = g["report"]["channels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["strip"] == vox_id.as_str())
+        .unwrap();
+    assert_eq!(ch["source"], "backing_vocal", "{ch}");
+    assert!(g["report"]["measured"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["strip"] == vox_id.as_str() && m["overridden"] == true));
+    assert_eq!(g["roles_stale"], false);
+    // a role that measures differently waits for the next compute
+    let keys = measured
+        .iter()
+        .find(|m| m["name"] == "KEYS L")
+        .expect("KEYS L measured");
+    let keys_id = keys["strip"].as_str().unwrap().to_string();
+    let s = d.req(json!({"cmd": "setup_set_role", "strip": keys_id, "role": "kick"}));
+    assert_eq!(s["applies"], "next_compute", "{s}");
+    assert_eq!(d.req(json!({"cmd": "setup_get"}))["roles_stale"], true);
+    let file = d.sock.with_file_name("setup-roles.json");
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        saved.contains("backing_vocal") && saved.contains("kick"),
+        "{saved}"
+    );
+    // clear it again (`previous` undoes); bad input changes nothing
+    let s = d.req(json!({"cmd": "setup_set_role", "strip": keys_id, "role": null}));
+    assert_eq!(s["previous"], "kick");
+    assert!(d
+        .try_req(json!({"cmd": "setup_set_role", "strip": keys_id, "role": "kazoo"}))
+        .unwrap_err()
+        .contains("unknown role"));
+    assert!(d
+        .try_req(json!({"cmd": "setup_set_role", "strip": "nope", "role": "kick"}))
+        .is_err());
+    let r = d.req(json!({"cmd": "setup_roles"}));
+    assert_eq!(
+        r["overrides"],
+        json!({vox_id.clone(): "backing_vocal"}),
+        "{r}"
+    );
+    // the next measurement uses the override
+    let rep = d.req(json!({"cmd": "setup_compute", "capture_s": 2, "wait": true}));
+    let m = rep["measured"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["strip"] == vox_id.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(m["role"], "backing_vocal", "{m}");
+    assert_eq!(m["overridden"], true);
+    assert_eq!(m["confidence"], 1.0);
+    assert_eq!(d.req(json!({"cmd": "setup_get"}))["roles_stale"], false);
 }
 
 #[test]

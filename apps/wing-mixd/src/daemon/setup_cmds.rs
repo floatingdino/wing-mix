@@ -1,5 +1,5 @@
 //! Setup feedback commands of the daemon (M075): `setup_compute`, `setup_get`, `setup_dismiss`, `setup_apply`,
-//! `setup_separate`. A child of [`super`] so it can use the engine thread's private state; the measuring itself is
+//! `setup_separate`; M079: `setup_roles`, `setup_set_role` (per-strip role overrides). A child of [`super`] so it can use the engine thread's private state; the measuring itself is
 //! [`crate::setup`].
 //!
 //! `setup_compute` arms a bounded per-strip audio ring in the analysis thread ([`Meters::arm_capture`]), a job
@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 
 use super::{err, Daemon};
 use crate::analysis::lock;
-use crate::setup::{self, Computed, DismissStore};
+use crate::setup::{self, Computed, DismissStore, RoleOverrideStore};
 use crate::status::unix_now;
 
 type Reply = SyncSender<Result<Value, String>>;
@@ -45,6 +45,13 @@ pub(super) struct SetupCtl {
     last_gen: u64,
     error: Option<String>,
     dismissed: DismissStore,
+    /// M079: the user's role overrides per console + scene.
+    roles: RoleOverrideStore,
+    /// The captures behind `last` (summaries only, no audio): a role override that keeps the measurement's
+    /// instrument re-assembles the report from them at once.
+    captures: Vec<ChannelCapture>,
+    /// A role override since `last` needs a new measurement (`setup_compute`) to take effect.
+    roles_stale: bool,
 }
 
 impl SetupCtl {
@@ -55,6 +62,9 @@ impl SetupCtl {
             last_gen: 0,
             error: None,
             dismissed: DismissStore::load(state_dir),
+            roles: RoleOverrideStore::load(state_dir),
+            captures: Vec::new(),
+            roles_stale: false,
         }
     }
 }
@@ -112,9 +122,10 @@ impl Daemon {
                 .unwrap_or_default();
             let (tx, rx) = channel();
             let kb = self.kb;
+            let overrides = self.setup.roles.get(&self.setup_key());
             std::thread::Builder::new()
                 .name("mixd-setup".into())
-                .spawn(move || run_job(meters, kb, names, sr, secs, tempo_bpm, tx))
+                .spawn(move || run_job(meters, kb, names, overrides, sr, secs, tempo_bpm, tx))
                 .map_err(err)?;
             self.setup.job = Some(SetupJob {
                 stage: "capturing".into(),
@@ -219,15 +230,99 @@ impl Daemon {
             report,
             computed_unix: unix_now(),
             reference: self.target.as_ref().map(|t| t.label.clone()),
-            measured: caps
-                .iter()
-                .map(|c| (c.strip.clone(), c.source.clone()))
-                .collect(),
+            measured: setup::measured_roles(&caps),
             notes,
             applied: BTreeSet::new(),
         });
+        self.setup.captures = caps;
+        self.setup.roles_stale = false;
         self.setup.last_gen = gen;
         Ok(())
+    }
+
+    /// `setup_roles`: the roles of the last measurement and the stored overrides.
+    pub(super) fn setup_roles(&self) -> Result<Value, String> {
+        let key = self.setup_key();
+        let overrides: BTreeMap<String, &str> = self
+            .setup
+            .roles
+            .get(&key)
+            .into_iter()
+            .map(|(s, r)| (s.to_string(), r.id()))
+            .collect();
+        Ok(json!({
+            "key": key,
+            "overrides": overrides,
+            "measured": setup::measured_roles(&self.setup.captures),
+            "roles_stale": self.setup.roles_stale,
+            "role_ids": mix_sources::SourceType::ALL.map(|t| t.id()),
+            "confident_at": mix_sources::ROLE_CONFIDENT,
+        }))
+    }
+
+    /// `setup_set_role`: store (or clear) a strip's role override. When the strip is in the last report and the
+    /// new role measures the same way (same `mix_setup` instrument, or lead ↔ backing vocal) the report is
+    /// re-assembled now; otherwise it applies at the next `setup_compute` (`applies: "next_compute"`). Other
+    /// channels' lead/backing split is decided again at the next measurement.
+    pub(super) fn setup_set_role(
+        &mut self,
+        strip: &str,
+        role: Option<&str>,
+    ) -> Result<Value, String> {
+        let id = StripId::parse(strip).ok_or_else(|| format!("bad strip id `{strip}`"))?;
+        if self.console.is_none() {
+            return Err("connect a console first".into());
+        }
+        let role = setup::parse_role(role)?;
+        let key = self.setup_key();
+        let previous = self.setup.roles.set(&key, &id, role);
+        let same_measure = |a: &str, b: &str| {
+            use mix_setup::Instrument as I;
+            let (a, b) = (I::from_role(a), I::from_role(b));
+            let vocal = |i: I| matches!(i, I::LeadVocal | I::BackingVocal);
+            a == b || (vocal(a) && vocal(b))
+        };
+        let mut applies = "next_compute";
+        if let Some(pos) = self.setup.captures.iter().position(|c| c.strip == id) {
+            let c = &self.setup.captures[pos];
+            let old = c.source.clone().unwrap_or_else(|| c.name.clone());
+            match role {
+                Some(r) if same_measure(&old, r.id()) => {
+                    let c = &mut self.setup.captures[pos];
+                    c.source = Some(r.id().to_string());
+                    c.role_confidence = Some(1.0);
+                    c.role_overridden = true;
+                    c.role_notes.clear();
+                    let caps = std::mem::take(&mut self.setup.captures);
+                    let notes = self
+                        .setup
+                        .last
+                        .as_ref()
+                        .map(|l| l.notes.clone())
+                        .unwrap_or_default();
+                    let gen = self.setup.last_gen;
+                    let applied = self.setup.last.as_ref().map(|l| l.applied.clone());
+                    self.setup_finish(caps, notes, gen)?;
+                    if let (Some(a), Some(l)) = (applied, self.setup.last.as_mut()) {
+                        l.applied = a;
+                    }
+                    applies = "now";
+                }
+                _ => self.setup.roles_stale = true,
+            }
+        }
+        self.emit(
+            "daemon",
+            &json!({"type": "setup_role_set", "strip": id, "role": role.map(|r| r.id()),
+                "applies": applies}),
+        );
+        Ok(json!({
+            "key": key,
+            "strip": id,
+            "role": role.map(|r| r.id()),
+            "previous": previous.map(|r| r.id()),
+            "applies": applies,
+        }))
     }
 
     fn setup_report_value(&self) -> Value {
@@ -261,6 +356,7 @@ impl Daemon {
             "progress": progress,
             "error": self.setup.error,
             "stale": self.setup.last.is_some() && self.setup.last_gen != self.target_gen,
+            "roles_stale": self.setup.roles_stale,
             "target": self.target.as_ref().map(|t| json!({"kind": t.kind, "label": t.label})),
             "stems": setup::stems_info(&self.cfg.state_dir),
             "stem_tree": self.target.as_ref().and_then(|t| t.profile.stems.as_ref()).map(setup::stem_tree),
@@ -478,10 +574,12 @@ impl Daemon {
 }
 
 /// Job thread: wait for the strip rings to fill, then measure.
+#[allow(clippy::too_many_arguments)]
 fn run_job(
     meters: std::sync::Arc<std::sync::Mutex<crate::analysis::Meters>>,
     kb: &'static mix_knowledge::KnowledgeBase,
     names: BTreeMap<StripId, String>,
+    overrides: setup::RoleOverrides,
     sr: u32,
     secs: f64,
     tempo: Option<f32>,
@@ -525,9 +623,18 @@ fn run_job(
         m.disarm_capture();
         a
     };
-    let (caps, notes) = setup::measure(kb, &audio, &names, sr, CaptureTap::Processed, tempo, |p| {
-        let _ = tx.send(SetupMsg::Progress("measuring".into(), 0.6 + 0.4 * p));
-    });
+    let (caps, notes) = setup::measure(
+        kb,
+        &audio,
+        &names,
+        sr,
+        CaptureTap::Processed,
+        tempo,
+        &overrides,
+        |p| {
+            let _ = tx.send(SetupMsg::Progress("measuring".into(), 0.6 + 0.4 * p));
+        },
+    );
     let res = if caps.is_empty() {
         Err(format!("no strip had usable audio. {}", notes.join("; ")))
     } else {

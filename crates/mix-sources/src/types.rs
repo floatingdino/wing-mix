@@ -158,8 +158,8 @@ impl fmt::Display for SourceType {
     }
 }
 
-/// Coarse classes the feature classifier distinguishes (finer distinctions such as lead vs backing vocal or rack vs
-/// floor tom come from names).
+/// Coarse classes the feature classifier distinguishes (finer distinctions such as rack vs floor tom come from names;
+/// lead vs backing vocal from names or the show-level split, [`crate::ensemble`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FeatureClass {

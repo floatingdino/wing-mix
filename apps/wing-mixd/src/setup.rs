@@ -22,7 +22,7 @@ use mix_engine::setup::{
 };
 use mix_knowledge::KnowledgeBase;
 use mix_sim::{Multitrack, SimConfig, SimSurface, Track};
-use mix_sources::{Descriptor, Identifier, StripInput};
+use mix_sources::{Descriptor, Identifier, SourceType, StripInput};
 use mix_stems::{installed_info, Profile, SidecarCommand, StemConfig};
 use mix_surface::remit::{Policy, RemitSession};
 use mix_surface::{Role, Surface};
@@ -131,7 +131,8 @@ pub fn stem_tree(t: &StemTargets) -> Value {
     })
 }
 
-/// Role (mix-sources id, e.g. `kick`) of a strip from its name and, when there is audio, its descriptor.
+/// Role (mix-sources id, e.g. `kick`) of one strip from its name and, when there is audio, its descriptor (no
+/// show-level decisions: [`measure`] classifies all strips together).
 pub fn classify_role(
     kb: &'static KnowledgeBase,
     name: &str,
@@ -149,8 +150,14 @@ pub fn classify_role(
         .map(|s| s.id().to_string())
 }
 
-/// Measure strips' audio. `audio`: (strip, mono samples); `names`: strip → name. Silent strips are skipped (and
-/// said so in the notes). `progress` gets 0..1.
+/// Per-strip role overrides (mix-sources source types set by the user, M079).
+pub type RoleOverrides = BTreeMap<StripId, SourceType>;
+
+/// Measure strips' audio. `audio`: (strip, mono samples); `names`: strip → name; `overrides`: roles the user set
+/// (they always win). Silent strips are skipped (and said so in the notes). The roles are decided for all strips
+/// together (mix-sources `Identifier::classify_show`: name + descriptor + pitch cues of each strip, then lead vs
+/// backing across the vocal channels) and carried with their confidence. `progress` gets 0..1.
+#[allow(clippy::too_many_arguments)]
 pub fn measure(
     kb: &'static KnowledgeBase,
     audio: &[(StripId, Vec<f32>)],
@@ -158,13 +165,16 @@ pub fn measure(
     sample_rate: u32,
     tap: CaptureTap,
     tempo_bpm: Option<f32>,
+    overrides: &RoleOverrides,
     mut progress: impl FnMut(f64),
 ) -> (Vec<ChannelCapture>, Vec<String>) {
-    let mut out = Vec::new();
     let mut notes = Vec::new();
     let n = audio.len().max(1) as f64;
+    // pass 1: which strips are usable, and what is on each (descriptor + pitch cues: ~20 % of the work)
+    let mut kept: Vec<(usize, String)> = Vec::new();
+    let mut inputs: Vec<StripInput> = Vec::new();
     for (i, (id, a)) in audio.iter().enumerate() {
-        progress(i as f64 / n);
+        progress(0.2 * i as f64 / n);
         let name = names.get(id).cloned().unwrap_or_else(|| id.to_string());
         let peak = a.iter().fold(0.0f32, |m, x| m.max(x.abs()));
         if (a.len() as f64) < MIN_CAPTURE_S * sample_rate as f64 {
@@ -181,7 +191,24 @@ pub fn measure(
             ));
             continue;
         }
-        let role = classify_role(kb, &name, Some((a, sample_rate)));
+        let mut input = StripInput::named(name.clone());
+        input.id = Some(id.clone());
+        if let Ok(d) = Descriptor::from_mono(a, sample_rate) {
+            input = input.with_descriptor(d);
+        }
+        inputs.push(input);
+        kept.push((i, name));
+    }
+    let mut ident = Identifier::new(kb);
+    ident.load_overrides(overrides.clone());
+    let cls = ident.classify_show(&inputs);
+    // pass 2: measure each strip as its role
+    let mut out = Vec::new();
+    let m = kept.len().max(1) as f64;
+    for (k, ((i, name), c)) in kept.into_iter().zip(cls).enumerate() {
+        progress(0.2 + 0.8 * k as f64 / m);
+        let (id, a) = &audio[i];
+        let role = c.source().map(|s| s.id().to_string());
         let summary = capture(
             &[a.as_slice()],
             sample_rate as f32,
@@ -191,6 +218,9 @@ pub fn measure(
         out.push(ChannelCapture {
             strip: id.clone(),
             name,
+            role_confidence: role.as_ref().map(|_| c.confidence()),
+            role_overridden: c.overridden,
+            role_notes: c.notes.clone(),
             source: role,
             tap,
             summary,
@@ -200,6 +230,95 @@ pub fn measure(
     }
     progress(1.0);
     (out, notes)
+}
+
+/// The measured roles for the wire (`setup_get.report.measured`, `setup_roles`): `{strip, name, role, confidence,
+/// overridden, notes}`.
+pub fn measured_roles(caps: &[ChannelCapture]) -> Vec<Value> {
+    caps.iter()
+        .map(|c| {
+            json!({
+                "strip": c.strip,
+                "name": c.name,
+                "role": c.source,
+                "confidence": c.role_confidence,
+                "confident": c.role_confident(),
+                "overridden": c.role_overridden,
+                "notes": c.role_notes,
+            })
+        })
+        .collect()
+}
+
+/// User-set channel roles per console + scene (`<state>/setup-roles.json`, M079): `{"<key>": {"input.28":
+/// "keys_synth"}}`. Persisted with the show like the dismissals; applied at every setup measurement.
+#[derive(Debug, Default)]
+pub struct RoleOverrideStore {
+    path: Option<PathBuf>,
+    map: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+/// File of [`RoleOverrideStore`].
+pub const ROLES_FILE: &str = "setup-roles.json";
+
+impl RoleOverrideStore {
+    pub fn load(state_dir: &Path) -> Self {
+        let path = state_dir.join(ROLES_FILE);
+        let map = std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        RoleOverrideStore {
+            path: Some(path),
+            map,
+        }
+    }
+
+    /// The overrides of `key` (entries that no longer parse are skipped).
+    pub fn get(&self, key: &str) -> RoleOverrides {
+        self.map
+            .get(key)
+            .map(|m| {
+                m.iter()
+                    .filter_map(|(s, r)| Some((StripId::parse(s)?, SourceType::from_id(r)?)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Set (`Some`) or clear (`None`) one strip's role; returns the previous override.
+    pub fn set(
+        &mut self,
+        key: &str,
+        strip: &StripId,
+        role: Option<SourceType>,
+    ) -> Option<SourceType> {
+        let e = self.map.entry(key.to_string()).or_default();
+        let prev = match role {
+            Some(r) => e.insert(strip.to_string(), r.id().to_string()),
+            None => e.remove(&strip.to_string()),
+        };
+        if e.is_empty() {
+            self.map.remove(key);
+        }
+        if let (Some(p), Ok(s)) = (&self.path, serde_json::to_vec_pretty(&self.map)) {
+            let _ = atomic_write(p, &s);
+        }
+        prev.and_then(|r| SourceType::from_id(&r))
+    }
+}
+
+/// Parse a role id for an override (`keys_synth`, `lead_vocal`...; `null`/`auto` clears). The error lists the ids.
+pub fn parse_role(role: Option<&str>) -> Result<Option<SourceType>, String> {
+    match role {
+        None | Some("auto") | Some("") => Ok(None),
+        Some(r) => SourceType::from_id(r).map(Some).ok_or_else(|| {
+            format!(
+                "unknown role `{r}` (one of: {})",
+                SourceType::ALL.map(|t| t.id()).join(", ")
+            )
+        }),
+    }
 }
 
 /// Console + remit + reference stems → the report. `roles`: the confirmed roles of the console (remit context).
@@ -262,8 +381,8 @@ pub struct Computed {
     pub computed_unix: f64,
     /// Reference label the report compares with.
     pub reference: Option<String>,
-    /// Strips measured, with their roles.
-    pub measured: Vec<(StripId, Option<String>)>,
+    /// Strips measured, with their roles ([`measured_roles`]: strip, name, role, confidence, overridden, notes).
+    pub measured: Vec<Value>,
     /// Notes from the capture (skipped strips).
     pub notes: Vec<String>,
     /// Ids queued through `setup_apply` since this report was computed.
@@ -295,11 +414,7 @@ pub fn report_json(c: &Computed, dismissed: &BTreeSet<String>) -> Value {
     rep["counts"] = counts(&c.report, dismissed);
     rep["computed_unix"] = json!(c.computed_unix);
     rep["reference"] = json!(c.reference);
-    rep["measured"] = json!(c
-        .measured
-        .iter()
-        .map(|(s, r)| json!({"strip": s, "role": r}))
-        .collect::<Vec<_>>());
+    rep["measured"] = json!(c.measured);
     rep
 }
 
@@ -487,14 +602,54 @@ pub fn sim_console(
     Ok(Arc::new(sim))
 }
 
+/// Resolve `--role SPEC=ROLE` arguments against the strips: SPEC is a strip id (`input.13`), a strip number
+/// (`13`) or a strip name (case-insensitive: `VOX 2`, or a multitrack file's name such as `28`; a name wins over a
+/// number). ROLE is a mix-sources id (`keys_synth`, `lead_vocal`, `backing_vocal`...) or `auto`.
+pub fn parse_role_args(
+    args: &[String],
+    names: &BTreeMap<StripId, String>,
+) -> Result<RoleOverrides, String> {
+    let mut out = RoleOverrides::new();
+    for a in args {
+        let (spec, role) = a
+            .split_once('=')
+            .ok_or_else(|| format!("--role `{a}`: expected STRIP=ROLE (e.g. 28=keys_synth)"))?;
+        let spec = spec.trim();
+        let by_name: Vec<&StripId> = names
+            .iter()
+            .filter(|(_, n)| n.eq_ignore_ascii_case(spec))
+            .map(|(id, _)| id)
+            .collect();
+        let id = match by_name.as_slice() {
+            [one] => (*one).clone(),
+            [] => StripId::parse(spec)
+                .or_else(|| spec.parse::<u32>().ok().map(|n| StripId::new("input", n)))
+                .filter(|id| names.contains_key(id))
+                .ok_or_else(|| format!("--role `{a}`: no strip `{spec}`"))?,
+            _ => return Err(format!("--role `{a}`: several strips are named `{spec}`")),
+        };
+        match parse_role(Some(role.trim())).map_err(|e| format!("--role `{a}`: {e}"))? {
+            Some(r) => {
+                out.insert(id, r);
+            }
+            None => {
+                out.remove(&id);
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Offline report: the multitrack recording (pre-processing audio, [`CaptureTap::Input`]) against a reference's
-/// stems, with the console state of `scene`. Returns the measured channels (`--measurements`) and the report.
+/// stems, with the console state of `scene`. `roles`: `--role SPEC=ROLE` overrides ([`parse_role_args`]). Returns
+/// the measured channels (`--measurements`) and the report.
 pub fn offline_report(
     kb: &'static KnowledgeBase,
     reference: Option<&StemTargets>,
     multitrack: &Path,
     scene: Option<&str>,
     scrutiny: f32,
+    roles: &[String],
     mut progress: impl FnMut(f64),
 ) -> Result<(Vec<ChannelCapture>, Computed), String> {
     let (mt, names) = load_multitrack(multitrack)?;
@@ -505,6 +660,7 @@ pub fn offline_report(
         .enumerate()
         .map(|(i, n)| (StripId::new("input", i as u32 + 1), n.clone()))
         .collect();
+    let overrides = parse_role_args(roles, &strip_names)?;
     let sample_rate = mt.sample_rate;
     // moved, not cloned: a 25-track, 5-minute recording is ~1.4 GB of f32 (M076)
     let audio: Vec<(StripId, Vec<f32>)> = mt
@@ -520,6 +676,7 @@ pub fn offline_report(
         sample_rate,
         CaptureTap::Input,
         None,
+        &overrides,
         &mut progress,
     );
     let policy = crate::daemon::default_policy_for("sim")?;
@@ -540,10 +697,7 @@ pub fn offline_report(
         report: rep,
         computed_unix: crate::status::unix_now(),
         reference: None,
-        measured: chans
-            .iter()
-            .map(|c| (c.strip.clone(), c.source.clone()))
-            .collect(),
+        measured: measured_roles(&chans),
         notes,
         applied: BTreeSet::new(),
     };
@@ -612,8 +766,21 @@ pub fn markdown(c: &Computed, reference: &str) -> String {
                     m.stem_confidence * 100.0
                 )
             });
+        let how_sure = c
+            .measured
+            .iter()
+            .find(|m| m["strip"] == json!(ch.strip))
+            .map_or(String::new(), |m| {
+                if m["overridden"] == true {
+                    ", set by you".into()
+                } else {
+                    m["confidence"]
+                        .as_f64()
+                        .map_or(String::new(), |c| format!(", {:.0}% sure", c * 100.0))
+                }
+            });
         s.push_str(&format!(
-            "## {} ({}) - {}\n\n",
+            "## {} ({}{how_sure}) - {}\n\n",
             ch.name,
             ch.source.as_deref().unwrap_or("unclassified"),
             stem
@@ -694,6 +861,7 @@ mod tests {
             sr,
             CaptureTap::Input,
             None,
+            &RoleOverrides::new(),
             |_| {},
         );
         assert_eq!(chans.len(), 1);
@@ -702,6 +870,63 @@ mod tests {
             notes.len() == 1 && notes[0].starts_with("MD: silent"),
             "{notes:?}"
         );
+    }
+
+    #[test]
+    fn role_args_resolve_names_numbers_and_ids() {
+        let names: BTreeMap<StripId, String> = [
+            (13, "28"),
+            (21, "38-VOX 1"),
+            (22, "39-VOX 2"),
+            (2, "04-Snare"),
+        ]
+        .into_iter()
+        .map(|(n, s)| (StripId::new("input", n), s.to_string()))
+        .collect();
+        let args: Vec<String> = [
+            "28=keys_synth",
+            "39-vox 2=lead_vocal",
+            "input.21=backing_vocal",
+            "2=snare_top",
+        ]
+        .map(String::from)
+        .to_vec();
+        let o = parse_role_args(&args, &names).unwrap();
+        // "28" is a strip *name* (the multitrack file), not strip number 28
+        assert_eq!(o[&StripId::new("input", 13)], SourceType::KeysSynth);
+        assert_eq!(o[&StripId::new("input", 22)], SourceType::LeadVocal);
+        assert_eq!(o[&StripId::new("input", 21)], SourceType::BackingVocal);
+        assert_eq!(o[&StripId::new("input", 2)], SourceType::SnareTop);
+        // `auto` clears an earlier one
+        let o = parse_role_args(&["28=kick".into(), "28=auto".into()], &names).unwrap();
+        assert!(o.is_empty());
+        for bad in ["28", "nope=kick", "28=kazoo", "99=kick"] {
+            assert!(parse_role_args(&[bad.into()], &names).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn role_overrides_persist_per_console_key() {
+        let d = std::env::temp_dir().join(format!("mixd-setup-roles-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let a = StripId::new("input", 28);
+        let mut s = RoleOverrideStore::load(&d);
+        assert_eq!(s.set("sim|default", &a, Some(SourceType::KeysSynth)), None);
+        assert_eq!(
+            s.set("sim|default", &a, Some(SourceType::Piano)),
+            Some(SourceType::KeysSynth)
+        );
+        let s2 = RoleOverrideStore::load(&d);
+        assert_eq!(s2.get("sim|default")[&a], SourceType::Piano);
+        assert!(s2.get("other").is_empty());
+        let mut s3 = s2;
+        assert_eq!(s3.set("sim|default", &a, None), Some(SourceType::Piano));
+        assert!(RoleOverrideStore::load(&d).get("sim|default").is_empty());
+        assert_eq!(parse_role(Some("auto")), Ok(None));
+        assert!(parse_role(Some("kazoo"))
+            .unwrap_err()
+            .contains("keys_synth"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

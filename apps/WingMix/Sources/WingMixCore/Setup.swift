@@ -196,7 +196,16 @@ public struct SetupCounts: Decodable, Sendable, Equatable {
 }
 
 public struct SetupReport: Decodable, Sendable, Equatable {
-    public struct Measured: Decodable, Sendable, Equatable { public var strip: String; public var role: String? }
+    /// A measured strip's role (M079): mix-sources role id, its confidence, whether the user set it, and why
+    /// (lead/backing split).
+    public struct Measured: Decodable, Sendable, Equatable {
+        public var strip: String
+        public var role: String?
+        public var confidence: Double?
+        public var confident: Bool?
+        public var overridden: Bool?
+        public var notes: [String]?
+    }
 
     /// `fine`, `coarse` or `none`: how deep the reference separation was.
     public var depth: String
@@ -209,6 +218,7 @@ public struct SetupReport: Decodable, Sendable, Equatable {
     public var measured: [Measured]?
 
     public var allItems: [SetupItem] { channels.flatMap(\.items) + fx.flatMap(\.items) }
+    public func measured(_ strip: String) -> Measured? { measured?.first { $0.strip == strip } }
     public func item(_ id: String) -> SetupItem? { allItems.first { $0.id == id } }
 
     /// One line for the header: what the report is built from.
@@ -277,6 +287,8 @@ public struct SetupState: Decodable, Sendable, Equatable {
     public var error: String?
     /// The reference changed since the report was computed.
     public var stale: Bool?
+    /// A role was set since the report was computed that needs a new measurement (M079).
+    public var rolesStale: Bool?
     public var target: Target?
     public var stems: StemsInfo?
     public var stemTree: StemTree?
@@ -319,6 +331,27 @@ public enum SeparateAdvice: Equatable, Sendable {
 }
 
 public enum SetupLogic {
+    /// Roles offered by the channel card's role picker (M079; mix-sources ids, the common ones first).
+    public static let roleChoices: [String] = [
+        "kick", "snare_top", "snare_bottom", "tom_rack", "tom_floor", "hihat", "overheads", "room", "percussion",
+        "bass_di", "bass_amp", "electric_guitar", "acoustic_guitar", "piano", "keys_synth",
+        "lead_vocal", "backing_vocal", "speech", "brass", "strings", "playback",
+    ]
+
+    /// How the card names a channel's role: "lead vocal", "lead vocal (40% sure)" below the trusted confidence,
+    /// "lead vocal (set)" for an override.
+    public static func roleLabel(_ channel: SetupChannel, _ m: SetupReport.Measured?) -> String {
+        let text = channel.roleText
+        if m?.overridden == true { return text + " (set)" }
+        if let c = m?.confidence, m?.confident == false { return text + " (\(Int((c * 100).rounded()))% sure)" }
+        return text
+    }
+
+    /// `setup_set_role` arguments (`nil` = back to detection).
+    public static func setRoleArgs(strip: String, role: String?) -> [String: JSONValue] {
+        ["strip": .string(strip), "role": role.map { .string($0) } ?? .null]
+    }
+
     /// What "Separate finely" does for the stem availability the daemon reports.
     public static func separateAdvice(_ stems: StemsInfo?) -> SeparateAdvice {
         let command = stems?.install ?? "tools/stems/install.sh --profile fine --approved"

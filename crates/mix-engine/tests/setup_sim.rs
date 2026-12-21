@@ -182,6 +182,9 @@ fn mis_set_vocal_strip_is_flagged_with_the_right_direction() {
         summary: capture(&[&y], fs, "lead_vocal", None),
         wet: None,
         section: None,
+        role_confidence: None,
+        role_overridden: false,
+        role_notes: Vec::new(),
     }];
     let rep = report(
         &SetupInput {

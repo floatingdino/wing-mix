@@ -2,7 +2,8 @@
 //! feedback offline. The reference (an audio file, separated with the installed stem profile, or a saved profile
 //! `.json`) is compared with a multitrack recording of the show (a directory of WAVs, one per channel, or one
 //! multichannel WAV) as it was recorded (pre-processing taps); `--scene` supplies the console state (`.snap`,
-//! `factory`, `reference`, `degraded`) the advice is checked against.
+//! `factory`, `reference`, `degraded`) the advice is checked against. `--role STRIP=ROLE` (repeatable, M079) sets a
+//! channel's role (`--role 28=keys_synth --role "VOX 2=lead_vocal"`) where detection is wrong or unsure.
 
 use std::path::{Path, PathBuf};
 
@@ -11,7 +12,16 @@ use mix_knowledge::KnowledgeBase;
 use wing_mixd::setup;
 
 pub const USAGE: &str = "usage: setup-report <reference.wav|profile.json> --multitrack <dir|file.wav> \
-[--scene <file.snap|factory|reference|degraded>] [--format md|json] [--state-dir DIR] [--cache-dir DIR] [--scrutiny 0.5..1.5] [--out FILE] [--measurements FILE]";
+[--scene <file.snap|factory|reference|degraded>] [--format md|json] [--state-dir DIR] [--cache-dir DIR] [--scrutiny 0.5..1.5] [--out FILE] [--measurements FILE] \
+[--role STRIP=ROLE ...] (STRIP: name, number or input.N; ROLE: kick, snare_top, bass_di, keys_synth, piano, electric_guitar, lead_vocal, backing_vocal, ... or auto)";
+
+/// Every value of a repeatable flag.
+fn flags(args: &[String], name: &str) -> Vec<String> {
+    args.windows(2)
+        .filter(|w| w[0] == name)
+        .map(|w| w[1].clone())
+        .collect()
+}
 
 fn flag(args: &[String], name: &str) -> Option<String> {
     args.iter()
@@ -101,6 +111,7 @@ pub fn run(args: &[String]) -> i32 {
         Path::new(&multitrack),
         flag(args, "--scene").as_deref(),
         scrutiny,
+        &flags(args, "--role"),
         |p| eprint!("\rmeasuring channels: {:.0}%", p * 100.0),
     );
     eprintln!();

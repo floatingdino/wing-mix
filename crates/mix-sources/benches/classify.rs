@@ -1,5 +1,5 @@
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
-use mix_sources::{Descriptor, Identifier, StripInput};
+use mix_sources::{pitch_stats, Descriptor, Identifier, StripInput};
 
 fn bench(c: &mut Criterion) {
     let id = Identifier::default();
@@ -22,6 +22,24 @@ fn bench(c: &mut Criterion) {
     });
     c.bench_function("descriptor_from_3s_mono", |b| {
         b.iter(|| black_box(Descriptor::from_mono(&audio, sr).unwrap()))
+    });
+    // M079 pitch cues alone (part of the descriptor above)
+    c.bench_function("pitch_stats_3s_mono", |b| {
+        b.iter(|| black_box(pitch_stats(&audio, sr)))
+    });
+    // show-level split over 24 strips (the vocal split runs on the 3 vocal ones)
+    let strips: Vec<StripInput> = (0..24)
+        .map(|i| {
+            StripInput::named(if i < 3 {
+                format!("VOX {i}")
+            } else {
+                format!("CH {i}")
+            })
+            .with_descriptor(d.clone())
+        })
+        .collect();
+    c.bench_function("classify_show_24", |b| {
+        b.iter(|| black_box(id.classify_show(&strips)))
     });
 }
 

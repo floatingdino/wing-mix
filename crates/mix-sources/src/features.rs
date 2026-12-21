@@ -241,6 +241,17 @@ pub const PROTOTYPES: &[Prototype] = &[
         22.0,
         1.0,
     ),
+    // Driven electric guitar through an amp/cab modeler (DI): mids and presence, the cab cuts the air, distortion
+    // flattens the crest (M079: live fixture ch 33, crest 7-8 dB where a raw vocal mic has 17-25 dB).
+    p(
+        "guitar/driven",
+        ElectricGuitar,
+        [-38.0, -14.0, -5.0, -4.0, -6.0, -26.0],
+        0.45,
+        0.06,
+        7.5,
+        1.3,
+    ),
     // Keys/pads: low-mid and mid, little low end or air, tonal, slow.
     p(
         "keys",
@@ -347,6 +358,7 @@ fn proto_vector(p: &Prototype) -> [f32; N_DIMS] {
         onset_rate_hz: p.onset_rate_hz,
         gated_fraction: 0.0,
         rms_dbfs: 0.0,
+        pitch: None,
     })
 }
 
@@ -375,6 +387,52 @@ pub fn abstain_reason(d: &Descriptor) -> Option<String> {
     } else {
         None
     }
+}
+
+/// Voiced fraction at or below which a capture counts as fully polyphonic for the bass cue, and at or above which
+/// as a single line (bass DI on the live fixture: 0.67-0.86; the keys channels: 0.28-0.46).
+pub const MONO_VOICED: (f32, f32) = (0.35, 0.75);
+/// A "bass" whose pitch sits above this (Hz, median of the voiced frames) is a line in a higher register.
+pub const BASS_MAX_F0_HZ: f32 = 180.0;
+
+/// M079 pitch cue: the spectrum of a full-range keyboard comping in the low register looks like a bass (or a
+/// filtered synth bass); its pitch track does not. A bass line is monophonic (one clear period in most frames) and
+/// low; chords have a clear single period in only a third of their frames. The Bass probability is scaled by the
+/// capture's monophony and moved to Keys (a low-register chordal source is keys far more often than anything
+/// else). Returns the evidence note when it changed anything.
+fn pitch_cue(d: &Descriptor, probs: &mut [f32; 9]) -> Option<String> {
+    let p = d.pitch.as_ref().filter(|p| p.windows >= 4)?;
+    let bass = FeatureClass::Bass.idx();
+    let keys = FeatureClass::Keys.idx();
+    let mono =
+        ((p.voiced_fraction - MONO_VOICED.0) / (MONO_VOICED.1 - MONO_VOICED.0)).clamp(0.0, 1.0);
+    let mut keep = 0.15 + 0.85 * mono;
+    let mut why = Vec::new();
+    if mono < 1.0 {
+        why.push(format!(
+            "a single clear pitch in only {:.0}% of the frames (a bass line: > {:.0}%)",
+            p.voiced_fraction * 100.0,
+            MONO_VOICED.1 * 100.0
+        ));
+    }
+    if p.voiced_fraction >= MONO_VOICED.0 && p.f0_p50_hz > BASS_MAX_F0_HZ {
+        keep *= 0.3;
+        why.push(format!(
+            "median pitch {:.0} Hz (a bass line: < {BASS_MAX_F0_HZ:.0} Hz)",
+            p.f0_p50_hz
+        ));
+    }
+    let moved = probs[bass] * (1.0 - keep);
+    if moved < 0.02 {
+        return None;
+    }
+    probs[bass] -= moved;
+    probs[keys] += moved;
+    Some(format!(
+        "pitch: {}: bass {:.2} → keys",
+        why.join(", "),
+        moved
+    ))
 }
 
 /// Classify a descriptor. `None` when the capture has too little signal ([`abstain_reason`]).
@@ -411,9 +469,10 @@ pub fn classify_descriptor(d: &Descriptor) -> Option<FeatureVerdict> {
     }
     let sum: f32 = probs.iter().sum();
     probs.iter_mut().for_each(|x| *x /= sum);
+    let pitch_note = pitch_cue(d, &mut probs);
 
     let best_i = (0..9)
-        .min_by(|&a, &b| nearest[a].2.total_cmp(&nearest[b].2))
+        .max_by(|&a, &b| probs[a].total_cmp(&probs[b]))
         .unwrap_or(0);
     let mut order: Vec<usize> = (0..N_DIMS).collect();
     order.sort_by(|&a, &b| best_diffs[a].abs().total_cmp(&best_diffs[b].abs()));
@@ -427,7 +486,7 @@ pub fn classify_descriptor(d: &Descriptor) -> Option<FeatureVerdict> {
             _ => format!("onsets {:.1}/s", val.exp_m1()),
         }
     };
-    let notes = vec![
+    let mut notes = vec![
         format!(
             "nearest prototype '{}' (distance {:.2})",
             nearest[best_i].0, nearest[best_i].2
@@ -435,6 +494,7 @@ pub fn classify_descriptor(d: &Descriptor) -> Option<FeatureVerdict> {
         format!("agrees on {}, {}", fmt_dim(order[0]), fmt_dim(order[1])),
         format!("differs most on {}", fmt_dim(order[N_DIMS - 1])),
     ];
+    notes.extend(pitch_note);
     Some(FeatureVerdict {
         probs,
         nearest,
@@ -457,6 +517,7 @@ mod tests {
             onset_rate_hz: p.onset_rate_hz,
             gated_fraction: 0.0,
             rms_dbfs: -20.0,
+            pitch: None,
         }
     }
 
@@ -468,6 +529,73 @@ mod tests {
             assert!((v.probs.iter().sum::<f32>() - 1.0).abs() < 1e-4);
             assert!(v.notes[0].contains(p.name));
         }
+    }
+
+    fn pitch(voiced: f32, ap: f32, f0: f32) -> Option<crate::pitch::PitchStats> {
+        Some(crate::pitch::PitchStats {
+            voiced_fraction: voiced,
+            aperiodicity_p50: ap,
+            f0_p10_hz: f0 * 0.7,
+            f0_p50_hz: f0,
+            f0_p90_hz: f0 * 1.4,
+            active_fraction: 0.95,
+            sung_fraction: 0.5,
+            level_p50_dbfs: -30.0,
+            level_p90_dbfs: -25.0,
+            level_p95_dbfs: -24.0,
+            windows: 300,
+        })
+    }
+
+    #[test]
+    fn chords_in_the_bass_register_are_keys_not_bass() {
+        // live fixture ch 28/29: spectrum of a (synth) bass, pitch track of chords
+        let mut d = Descriptor {
+            band_share_db: [-15.0, -3.0, -3.0, -12.0, -27.0, -45.0],
+            centroid_oct: -1.77,
+            rolloff_oct: -1.0,
+            flatness: 0.002,
+            crest_db: 16.5,
+            band_crest_db: 8.0,
+            onset_rate_hz: 1.5,
+            gated_fraction: 0.0,
+            rms_dbfs: -30.0,
+            pitch: None,
+        };
+        assert_eq!(classify_descriptor(&d).unwrap().best(), FeatureClass::Bass);
+        d.pitch = pitch(0.30, 0.30, 49.0);
+        let v = classify_descriptor(&d).unwrap();
+        assert_eq!(v.best(), FeatureClass::Keys, "{v:?}");
+        assert!(v.notes.iter().any(|n| n.contains("single clear pitch")));
+        // a bass line (monophonic, low) stays bass and is not annotated
+        d.pitch = pitch(0.85, 0.03, 70.0);
+        let v = classify_descriptor(&d).unwrap();
+        assert_eq!(v.best(), FeatureClass::Bass);
+        assert!(!v.notes.iter().any(|n| n.starts_with("pitch")));
+        // a single line, but in a register no bass line lives in
+        d.pitch = pitch(0.85, 0.03, 300.0);
+        assert_eq!(classify_descriptor(&d).unwrap().best(), FeatureClass::Keys);
+    }
+
+    #[test]
+    fn a_driven_guitar_di_is_not_a_vocal() {
+        // live fixture ch 33: mid/presence heavy, crest 7 dB (a raw vocal mic: 17-25 dB)
+        let d = Descriptor {
+            band_share_db: [-37.0, -12.0, -6.0, -4.0, -6.0, -25.0],
+            centroid_oct: 0.56,
+            rolloff_oct: 1.5,
+            flatness: 0.077,
+            crest_db: 6.8,
+            band_crest_db: 6.0,
+            onset_rate_hz: 1.32,
+            gated_fraction: 0.05,
+            rms_dbfs: -40.0,
+            pitch: pitch(0.66, 0.14, 98.0),
+        };
+        assert_eq!(
+            classify_descriptor(&d).unwrap().best(),
+            FeatureClass::Guitar
+        );
     }
 
     #[test]

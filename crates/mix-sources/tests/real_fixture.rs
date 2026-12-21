@@ -4,7 +4,7 @@
 //! which are not console input sources, and labels whose type features cannot judge (TX playback, MD talkback).
 
 use mix_fixtures::Fixture;
-use mix_sources::{Descriptor, FeatureClass, Identifier, StripInput};
+use mix_sources::{Descriptor, FeatureClass, Identifier, SourceType, StripInput};
 
 const NOT_SOURCES: [u32; 5] = [43, 52, 53, 55, 56];
 /// (start s, duration s): the four representative windows (looked at while writing prototypes) + five unseen.
@@ -108,4 +108,84 @@ fn real_fixture_accuracy_against_file_names() {
         ok as f64 / n.max(1) as f64 >= 0.5,
         "feature-only accuracy regressed"
     );
+}
+
+/// Songs of the live set (M016 alignment, multitrack seconds): (name, start, duration).
+const SONGS: [(&str, f64, f64); 3] = [
+    ("I Know That I Know", 169.0, 270.0),
+    ("Holy Forever", 829.0, 328.0),
+    ("Show me Your Face", 1245.0, 74.0),
+];
+
+#[test]
+#[ignore = "slow: needs the local real multitrack fixture; run with make check-full"]
+fn real_fixture_show_roles_keys_and_lead_vocal() {
+    // M079: the unnamed channels 28/29 (keys) are not a bass DI, and of the vocal channels at most one is lead
+    // (M076: 28/29 were bass_di; VOX 1-3 and the unnamed 33 were all lead_vocal).
+    let Some(fx) = Fixture::open_default() else {
+        eprintln!("real fixture absent: skipped");
+        return;
+    };
+    let fx = fx.expect("fixture opens");
+    let id = Identifier::default();
+    for (song, start, dur) in SONGS {
+        let ex = fx.excerpt(start, dur).expect("excerpt");
+        let mut inputs = Vec::new();
+        let mut chans = Vec::new();
+        for (t, audio) in fx.tracks.iter().zip(&ex.audio) {
+            if NOT_SOURCES.contains(&t.channel) {
+                continue;
+            }
+            // as the CLI names a multitrack strip: the file label, else the channel number
+            let name = if t.label.trim().is_empty() {
+                t.channel.to_string()
+            } else {
+                t.label.clone()
+            };
+            let d = Descriptor::from_mono(audio, ex.sample_rate).expect("analysis");
+            let mut s = StripInput::named(name).with_descriptor(d);
+            s.id = Some(mix_surface::StripId::new("input", t.channel));
+            inputs.push(s);
+            chans.push(t.channel);
+        }
+        drop(ex);
+        let cls = id.classify_show(&inputs);
+        let role = |ch: u32| {
+            let i = chans.iter().position(|&c| c == ch).unwrap();
+            cls[i].best().map(|b| (b.source, b.confidence))
+        };
+        let mut line = format!("{song}:");
+        for (ch, c) in chans.iter().zip(&cls) {
+            line.push_str(&format!(
+                " {ch}={}",
+                c.best().map_or("-".to_string(), |b| format!(
+                    "{}:{:.2}",
+                    b.source, b.confidence
+                ))
+            ));
+        }
+        println!("{line}");
+        for ch in [28, 29] {
+            let r = role(ch);
+            assert!(
+                !matches!(r, Some((SourceType::BassDi | SourceType::BassAmp, _))),
+                "{song}: ch {ch} is {r:?}"
+            );
+            assert_eq!(r.map(|r| r.0.family()), Some("keys"), "{song}: ch {ch}");
+        }
+        let leads: Vec<u32> = chans
+            .iter()
+            .zip(&cls)
+            .filter(|(_, c)| c.source() == Some(SourceType::LeadVocal))
+            .map(|(ch, _)| *ch)
+            .collect();
+        assert!(leads.len() <= 1, "{song}: lead vocals on {leads:?}");
+        for ch in [38, 39, 40] {
+            assert_eq!(
+                role(ch).map(|r| r.0.family()),
+                Some("vocal"),
+                "{song}: ch {ch}"
+            );
+        }
+    }
 }
