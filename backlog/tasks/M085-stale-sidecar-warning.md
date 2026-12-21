@@ -2,7 +2,7 @@
 id: M085
 title: Warn when the installed stem sidecar is older than the repo's
 stage: S4
-status: review
+status: done
 owner: task-agent
 depends: []
 branch: task/M085
