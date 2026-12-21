@@ -2,7 +2,7 @@
 id: M081
 title: Cross-song stability of setup advice (trims, damping, drive)
 stage: S4
-status: review
+status: done
 owner: agent-M081
 depends: [M078, M079]
 branch: task/M081
