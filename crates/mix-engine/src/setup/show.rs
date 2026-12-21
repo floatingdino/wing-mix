@@ -176,6 +176,18 @@ fn item_value(i: &AdviceItem) -> Option<(Option<f64>, Option<f64>, f64, String)>
     Some((e.reference, e.yours, key, e.unit.clone()))
 }
 
+/// The corner of a low-cut item (`... low cut at 177 Hz`, `... 1.2 kHz`), from its title.
+fn low_cut_hz(i: &AdviceItem) -> Option<f64> {
+    let t = i.title.rsplit_once("low cut at ")?.1;
+    let mut w = t.split_whitespace();
+    let v: f64 = w.next()?.parse().ok()?;
+    Some(if w.next() == Some("kHz") {
+        v * 1000.0
+    } else {
+        v
+    })
+}
+
 /// The aspect part of a stable id (`setup:input.4:drum.damping` → `drum.damping`).
 fn aspect_of(id: &str) -> String {
     id.splitn(3, ':').nth(2).unwrap_or(id).to_string()
@@ -1110,13 +1122,23 @@ fn vote(
             ));
             Verdict::Inconsistent
         } else if 2 * k >= n {
-            // the median song's item stands for the show
+            // the median song's item stands for the show; a low cut is the lowest of the songs' cuts (M084): each
+            // song's cut is capped by that song's own low corner, so the show's never exceeds any of those caps
             let mut ranked: Vec<(f64, &AdviceItem)> = found
                 .iter()
                 .map(|(_, i)| (item_value(i).map_or(0.0, |v| v.2), *i))
                 .collect();
             ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let mut it = ranked[(ranked.len() - 1) / 2].1.clone();
+            let mut it = match kind {
+                AdviceKind::LowCut => found
+                    .iter()
+                    .filter_map(|(_, i)| low_cut_hz(i).map(|f| (f, *i)))
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .map(|(_, i)| i),
+                _ => None,
+            }
+            .unwrap_or(ranked[(ranked.len() - 1) / 2].1)
+            .clone();
             let share = (k as f32 / n as f32).min(1.0);
             it.confidence *= share;
             if per_song.len() > 1 {
