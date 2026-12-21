@@ -7,6 +7,8 @@
 #   fine (M072):      hierarchical cascade (drums -> kick/snare/toms/hihat/cymbals, vocals -> lead/backing,
 #                     other -> guitar/piano/rest) via python-audio-separator. ~1 GB packages plus ~1.3 GB weights
 #                     (cascade `fine`) or ~1.0 GB (`--cascade fine-demucs`); `--dry-run` lists every URL and size.
+# Re-running it after a repo update refreshes the sidecar code (the daemon flags `stems.stale`); weights already
+# present are not downloaded again.
 # It refuses to download without --approved (docs/HUMAN-ACTIONS.md). Nothing is downloaded at runtime otherwise.
 #
 # usage: install.sh --approved [--state-dir DIR] [--profile coarse|fine] [--model M] [--cascade C]
@@ -125,11 +127,14 @@ run uv sync --project "$proj" --python 3.12 "${extra[@]}"
 run uv run --no-sync --project "$proj" python -m wingmix_stems --fetch-weights "$fetch"
 
 if [ "$dry" != 1 ]; then
+  # M085: content hash of the installed package sources; the daemon compares it with the one compiled into it.
+  src_hash="$(python3 -I "$here/srchash.py" "$here/wingmix_stems")"
   if [ "$profile" = fine ]; then
-    printf '{"profile":"fine","model":"%s","cascade":"%s","installed_at":"%s"}\n' "$cascade" "$cascade" \
-      "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$marker"
+    printf '{"profile":"fine","model":"%s","cascade":"%s","installed_at":"%s","sources_hash":"%s"}\n' "$cascade" "$cascade" \
+      "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$src_hash" > "$marker"
   else
-    printf '{"profile":"coarse","model":"%s","installed_at":"%s"}\n' "$model" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$marker"
+    printf '{"profile":"coarse","model":"%s","installed_at":"%s","sources_hash":"%s"}\n' "$model" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+      "$src_hash" > "$marker"
   fi
 fi
 echo "done: $proj" >&2

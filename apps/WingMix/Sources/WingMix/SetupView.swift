@@ -90,6 +90,9 @@ struct SetupView: View {
                 if model.showSeparateHelp || model.setup?.stems.map({ !$0.fine }) == true, case .install(let cmd, let text, _) = model.separateAdvice {
                     InstallHelp(text: text, command: cmd)
                 }
+                if let a = SetupLogic.staleAdvice(model.setup?.stems ?? model.status?.setup?.stems) {
+                    InstallHelp(text: a.text, command: a.command)
+                }
                 if model.setup?.stale == true {
                     Label("The reference changed since this report: measure again.", systemImage: "arrow.triangle.2.circlepath")
                         .font(.callout).foregroundStyle(.orange)

@@ -275,6 +275,10 @@ public struct StemsInfo: Decodable, Sendable, Equatable {
     public var install: String?
     public var hint: String?
     public var mock: Bool?
+    /// M085: the installed sidecar code is older than the daemon's (re-run `update`; absent from older daemons).
+    public var stale: Bool? = nil
+    /// The install.sh command that refreshes the sidecar code when `stale`.
+    public var update: String? = nil
 }
 
 /// `setup_get` reply.
@@ -350,6 +354,14 @@ public enum SetupLogic {
     /// `setup_set_role` arguments (`nil` = back to detection).
     public static func setRoleArgs(strip: String, role: String?) -> [String: JSONValue] {
         ["strip": .string(strip), "role": role.map { .string($0) } ?? .null]
+    }
+
+    /// M085: the "refresh the stem sidecar" advice when the installed sidecar is older than the daemon (command, text).
+    public static func staleAdvice(_ stems: StemsInfo?) -> (command: String, text: String)? {
+        guard let s = stems, s.installed, s.stale == true else { return nil }
+        let command = s.update ?? "tools/stems/install.sh --profile \(s.profile ?? "fine") --approved"
+        return (command, "The installed stem sidecar is older than this app, so separation may run old, slower code. "
+            + "Refresh it with this command in the Wing Mix repository (no downloads are needed when the weights are present):")
     }
 
     /// What "Separate finely" does for the stem availability the daemon reports.

@@ -58,6 +58,10 @@ fn reference_stems(
     });
     let (p, status) = mix_stems::profile_with_stems(file, None, Some(&cache), sep)
         .map_err(|e| format!("{}: {e}", file.display()))?;
+    let info = setup::stems_info(state);
+    if info["stale"] == true {
+        eprintln!("stems: {}", info["hint"].as_str().unwrap_or(""));
+    }
     match &status {
         mix_stems::StemsStatus::Used { model } => eprintln!("stems: {model}"),
         mix_stems::StemsStatus::Partial { model, failed } => {
