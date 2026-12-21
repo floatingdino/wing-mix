@@ -20,6 +20,8 @@ temp dir). It is never the WingSimulator state dir.
 | `control.sock` | Unix stream socket (Windows: a loopback TCP address in the file). A stale socket is replaced at start; a live one makes the second daemon exit (`AddrInUse`). Removed on exit. Unix socket paths are limited to ~104 bytes, so keep `--state-dir` short. |
 | `settings.json` | Persisted daemon settings: `{"live_context":"live","scrutiny":1.0,"refine":true}` (M055, M070); loaded at start, rewritten when `set_live_context` / `set_scrutiny` change it (missing keys = defaults). |
 | `roles.json` | User-confirmed strip roles per console + scene (`{"consoles":{"sim\|default":{"bus.5":"monitor"}}}`). |
+| `setup-dismissed.json` | Dismissed setup items per console + scene (M075). |
+| `setup-roles.json` | Channel roles set for setup feedback per console + scene (`{"sim\|default":{"input.28":"keys_synth"}}`, M079). Not the remit roles of `roles.json`: these say what is plugged into an input. |
 | `events.jsonl` | Every event line (below), appended; rotated to `events.1.jsonl` past 8 MB. The audit trail of moves. |
 | `slots/<console key>+<scene>.json` | Mix slots (M064), `{"version":1,"console_key","scene","slots":[...]}` (see [Mix slots](#mix-slots)); a file with a newer version is refused, never overwritten. |
 | `profiles/` | Reference profile cache (blake3 of the file + analysis versions). |
@@ -83,9 +85,11 @@ nothing else happens.
 | `slot_delete` | `name` | |
 | `slot_diff` | `a`, `b` (a slot, or `current` = the console now; default) | `{"a","b","params":[{"param","a","b","engineer_moved"}]}` |
 | `setup_compute` | `capture_s` (8; 2..30), `tempo_bpm`, `wait` (bool) | M075. `{"started":true,"capture_s"}` at once, or with `wait` the finished report (the `report` document of `setup_get`). Starts the setup-feedback job, see [Setup feedback](#setup-feedback). Needs a console and an input with strip taps (`input.N`). One job at a time. |
-| `setup_get` | | `{"state":"idle\|running\|done\|failed","stage","progress","error","stale","target","stems","stem_tree","report"}` |
+| `setup_get` | | `{"state":"idle\|running\|done\|failed","stage","progress","error","stale","roles_stale","target","stems","stem_tree","report"}` |
 | `setup_dismiss` | `item` (an item id), `dismissed` (default true) | `{"item","dismissed","counts"}`; persisted per console + scene in `setup-dismissed.json`. `item` because `id` is the request id. |
 | `setup_apply` | `ids` (item ids), `confirm` (bool) | `{"queued":[ids],"applied":true,"path":"closed_loop\|direct","jobs","mode","skipped":[{id,reason}],"note"}`, or `{"applied":false,"needs_confirmation":[keys]}` when the items need remit confirmations and `confirm` is false. Advisory items are skipped (an error when nothing is applicable). |
+| `setup_roles` | | M079. `{"key","overrides":{"input.28":"keys_synth"},"measured":[{strip,name,role,confidence,confident,overridden,notes}],"roles_stale","role_ids":[..],"confident_at":0.5}`: the roles of the last measurement (`confident: false` = below the role gate, see docs/setup-feedback.md#channel-roles-m079) and the stored overrides. |
+| `setup_set_role` | `strip` (`input.28`), `role` (a mix-sources role id: `kick`, `snare_top`, `bass_di`, `keys_synth`, `piano`, `electric_guitar`, `lead_vocal`, `backing_vocal`...; `null` or `"auto"` = detect) | M079. `{"key","strip","role","previous","applies":"now\|next_compute"}`; persisted per console + scene in `setup-roles.json` and used by every later measurement. `applies: now`: the strip is in the last report and the new role measures the same way (same instrument, or lead ↔ backing vocal), so the report was re-assembled; `next_compute`: run `setup_compute` again (`setup_get.roles_stale` is true until then). Other channels' lead/backing split is decided again at the next measurement. `previous` undoes it. Needs a console; an unknown role is an error that lists the ids. |
 | `setup_separate` | `wait` | "Separate finely": re-loads the current reference **file** with stem separation (same reply as `load_reference`, plus `fine`). Without an installed stem profile it is an error whose text says how to install the fine profile. |
 | `subscribe` | | turns the connection into an event stream |
 | `quit` | | the daemon writes its final status and exits |
@@ -173,7 +177,7 @@ of main-tap audio analysed), `unix`, and the event's own fields.
   `snapped {report}` (M064 slot recall: `SnapReport` `{id,label,changes,skipped,phases,models,write_ms,total_ms,
   refused,aborted}`), `committed {id,label,changes}`; `started.kind` `snap`, `aborted.reason` `superseded` (a running
   move ended in place by a recall).
-- `daemon`: `setup_started {capture_s}`, `setup_progress {stage, progress}`, `setup_done {depth, counts}`, `setup_failed {error}`, `setup_dismissed {id, dismissed}`, `setup_applied {ids, path}` (M075), `started`, `console_connected`, `console_disconnected`, `input_selected`, `load_started`,
+- `daemon`: `setup_started {capture_s}`, `setup_progress {stage, progress}`, `setup_done {depth, counts}`, `setup_failed {error}`, `setup_dismissed {id, dismissed}`, `setup_applied {ids, path}` (M075), `setup_role_set {strip, role, applies}` (M079), `started`, `console_connected`, `console_disconnected`, `input_selected`, `load_started`,
   `load_progress {what, stage, progress}`, `target_loaded`, `load_failed`, `roles_confirmed`, `session_started`,
   `session_stopped`, `session_ended`, `emergency_stop`, `signal {signal}`, `live_context_changed {live_context, applied}`, `panic`, `stopped`, `heartbeat` (subscribers only).
 
@@ -298,7 +302,9 @@ delay) with the reference's numbers next to yours.
   ring is full (a stalled input hands over what it has once >= 2 s), then measures each non-silent strip
   (`mix_engine::setup::capture`; `stage` `capturing` then `measuring`; silent or too short strips are skipped and
   said so in `notes`). The strip taps are post-fader (`CaptureTap::Processed`: tone and dynamics are what the strip
-  makes now); the role of each strip comes from mix-sources (its name, plus the audio's descriptor). Solo-bus
+  makes now); the role of each strip comes from mix-sources, decided for all strips together (name, the audio's
+  descriptor and pitch cues, lead vs backing across the vocal channels; M079) unless the user set it
+  (`setup_set_role`), and carries a confidence: below 0.5 the advice is generic and says why. Solo-bus
   sweeps and pre-processing multitrack taps are not captured live (the CLI measures a recording instead).
 - **Report.** The engine thread assembles it (console state, remit context of the confirmed roles, the loaded
   target's `StemTargets`, the persisted scrutiny). Without a reference with stems the depth is `none` and only
@@ -306,7 +312,8 @@ delay) with the reference's numbers next to yours.
   report says so in `depth` and `notes`).
 - **`setup_get.report`** is the engine's `SetupReport` (`depth`, `channels[{strip,name,source,stem,notes,items}]`,
   `fx[{slot,model,kind,channels,items}]`, `notes`) plus `counts {items,open,actuatable,advisory,dismissed,
-  channels,fx}`, `computed_unix`, `reference`, `measured [{strip,role}]`, and per item `dismissed` / `applied`.
+  channels,fx}`, `computed_unix`, `reference`, `measured [{strip,name,role,confidence,confident,overridden,notes}]`
+  (M079), and per item `dismissed` / `applied`.
   Each item has the stable id `setup:<strip>:<aspect>`, `title`, `detail`, `evidence [{what,reference,yours,unit,
   text?}]`, `confidence` and `actuation` `{type:"actuatable",action,phase,needs_confirmation,limited}` or
   `{type:"advisory",reason}`. `stale` is true when the target changed after the report was computed.
@@ -329,6 +336,7 @@ delay) with the reference's numbers next to yours.
   (see [CLI](#cli)) runs the same pipeline offline on a multitrack recording (`CaptureTap::Input`, pre-processing).
 
 Tests: `apps/wing-mixd/tests/setup_sim.rs` (coarse mock stems through the socket: stem tree, compute, dismiss,
+role overrides (`setup_roles`, `setup_set_role` now / next compute, persisted, cleared, used by the next compute),
 apply + undo, no-stems notes, install hint; the fine cascade variant is `#[ignore = "slow..."]`), unit tests in
 `setup.rs` and `analysis.rs`.
 
@@ -358,7 +366,9 @@ wing-mix-cli run --console 192.168.1.20 --input WING --channels 1,2 --solo-chann
 ```
 
 `wing-mix-cli setup-report <reference.wav|profile.json> --multitrack <dir|file.wav> [--scene <file.snap|factory|reference|degraded>]
-[--format md|json] [--scrutiny 0.5..1.5] [--state-dir DIR] [--cache-dir DIR] [--out FILE]` (M075): setup feedback offline. The
+[--format md|json] [--scrutiny 0.5..1.5] [--state-dir DIR] [--cache-dir DIR] [--out FILE] [--measurements FILE]
+[--role STRIP=ROLE ...]` (M075; `--role` M079: STRIP a strip name, number or `input.N`, ROLE a mix-sources role id or
+`auto`, repeatable): setup feedback offline. The
 reference is separated with the installed stem profile (fine when installed; with none, or only the coarse one, it
 says so on stderr with the install command and reports what it can); the multitrack is a directory of WAVs (one strip
 per file, named after the file) or one multichannel WAV, measured as recorded (pre-processing); `--scene` supplies the

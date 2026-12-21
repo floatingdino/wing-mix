@@ -15,7 +15,8 @@ between songs), and the drive metric is uncalibrated on real material. Make the 
 aggregate measurements across the show's songs/references (median with spread), only advise when the direction is
 consistent across references (else a note naming the spread), whole-show trims (gain staging from the loudest
 section of the show, not per song), and calibrate the drive classifier against the fixture guitars/bass (clean vs
-driven by listening-free cues: crest factor, odd/even harmonics) with documented thresholds.
+driven by listening-free cues: crest factor, odd/even harmonics) with documented thresholds. Also decide the lead/backing vocal split over the whole show, not per song (M079: the
+I Know lead call flips when the excerpt start moves 4 s; ensemble.rs `classify_show`).
 
 ## Acceptance criteria
 - Unit tests for aggregation/consistency gating; on the fixtures, trim and damping advice for each channel no longer

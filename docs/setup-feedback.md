@@ -28,6 +28,49 @@ kit, so they are compared for space only). With an input-tap capture the console
 applied to the measurement before comparing (the compressor is not simulated: compressor advice needs a
 processed capture when the compressor is on).
 
+## Channel roles (M079)
+
+The role decides which stem a channel is compared with, so a wrong role is wrong advice. Roles are decided for all
+measured channels together (`mix_sources::Identifier::classify_show`, called by the daemon's and the CLI's
+`measure`) and carried with a confidence (`ChannelCapture.role_confidence`, `role_notes`; `setup_get.report.measured`).
+
+| Cue | What it separates | Measured |
+|---|---|---|
+| Name / tag / icon, colour consensus | most channels (`KICK`, `BASS DI`, `LV`, `BV 2`); `VOX`/`VOC` says "a vocal", not which | strip name |
+| Spectral prototypes (band shares, centroid, flatness, crest, onsets) | instrument family | the capture's descriptor |
+| Pitch track (`mix_sources::pitch`: YIN on the capture decimated to ~6 kHz, 0.5 s windows, two 67 ms frames each) | **keys vs bass**: a bass line has one clear period (aperiodicity < 0.2) in most active frames, at < 180 Hz; chords have one in about a third. The Bass probability is scaled by the monophony (voiced share 0.35 → ×0.15, 0.75 → ×1) and moved to Keys | voiced share, median aperiodicity, f0 p10/p50/p90 |
+| Crest (prototype `guitar/driven`) | a driven guitar DI/modeler (crest 7–8 dB) vs a raw vocal mic (17–25 dB) | crest |
+| Sung share + relative level (`mix_sources::ensemble`) | **lead vs backing** across the vocal channels: score = share of windows sung (voiced, within 12 dB of the channel's own p95) + 0.015 × (input level p90 − the loudest vocal's, ≥ −20 dB). Lead = best when it leads the next by ≥ 20 % of its score; the others are backing | sung share, level p90 |
+
+Spectral centroid was measured too and does not separate lead from backing on the live fixture (the VOX channels sit
+within 0.3 octave of each other), so it is not scored.
+
+**Confidence gate.** A role below `mix_sources::ROLE_CONFIDENT` (0.5) is a guess:
+
+- lead/backing vocal whose part is unclear (several channels sing a similar share at similar levels: called
+  lead/backing at confidence 0.4): compared with the **whole vocals stem** (coarse match 0.6, no part-specific
+  stem) with the note "lead or backing unclear ... set the role for part-specific advice";
+- any other role: compared with its own stem, every item's confidence × (confidence / 0.5, at least 0.3), with the
+  note "role 'keys_synth' is a guess from the audio".
+
+A user-set role is always trusted. A named lead (`LV`) or a set lead makes every other open vocal channel backing.
+
+**Reference side.** When the reference's backing stem sits more than 6 dB (median level re the mix) above its lead
+stem, the karaoke split is not trusted (M076: FOH Show/Holy, a blend of three similar voices, came out backing −5 dB,
+lead −16/−21 dB): lead and backing channels are compared with the whole vocals stem, and the report says so.
+
+**Overrides.** Set a role where detection is wrong or unsure: `setup_set_role` (daemon, persisted per console +
+scene in `setup-roles.json`), the role menu on each channel card (GUI), or `--role STRIP=ROLE` (CLI, repeatable:
+`--role 28=keys_synth --role "VOX 2=lead_vocal"`; STRIP is a name, number or `input.N`, ROLE a mix-sources id or
+`auto`). An override from lead to backing (or any change that measures the same way) re-assembles the daemon's
+report at once; one that changes the measurement (e.g. bass → keys) applies at the next `setup_compute`.
+
+On the live fixture (M079, the six M076 runs): ch 28/29 (unnamed) were `bass_di` in every run and are now
+`keys_synth` (0.71–0.72 in I Know, 0.44–0.53 in Holy / Show: below the gate, so said so); the unnamed ch 33 (crest
+7–8 dB) was `lead_vocal` and is now `electric_guitar` (0.84–0.85; unverified by ear); of VOX 1–3, all `lead_vocal`
+before, VOX 2 is the lead in I Know (0.65) and Show (0.82) and the split is unclear in Holy (0.40, whole vocals
+stem). I Know is borderline: its score margin is ~0.2 and moving the window by 4 s turns it unclear.
+
 The console side is read through the generic surface: strip params (`in/trim`, `filter/lowcut.*`, `eq/*`,
 `dyn/*`, `gate/*`, `send/*`) and FX slot params (`fx.N/param.dcy`, `param.pdel`, `param.damp`, `param.time`,
 `param.feed`, `param.fhc`, ...). The engine never sees WING paths; mix-wing-map does the translation.
@@ -38,13 +81,13 @@ Thresholds below are at scrutiny 1.0; they scale with `SetupConfig::scrutiny` (M
 
 | Kind | Measured | Flagged when | Suggested change | Actuation |
 |---|---|---|---|---|
-| Drum tuning | fundamental (Hz, note): median over the loud hits (within 12 dB of the p98 hit level; quieter ones are ghost notes and other drums' bleed); snare body 20–120 ms after the hit (later, the snare mic hears the toms ring) | > 1 semitone (snare 1.5) apart; > 6 semitones: "too far to retune, shape with EQ" at half confidence (toms: not compared, the stem mixes every tom); a snare reading within 50 cents of a tom channel's: not compared (sympathetic ring) | "tune up/down ~N semitones" | advisory |
+| Drum tuning | fundamental (Hz, note): median over the loud hits (within 12 dB of the p98 hit level; quieter ones are ghost notes and other drums' bleed); snare body 20–120 ms after the hit (later, the snare mic hears the toms ring) | > 1 semitone (snare 1.5) apart; > 6 semitones: "too far to retune, shape with EQ" at half confidence (toms: compared with their own cluster, see below; a tom beyond 6 semitones of it: not compared); a snare reading within 50 cents of a tom channel's: not compared (sympathetic ring) | "tune up/down ~N semitones" | advisory |
 | Drum damping | ring time (T60 of the fundamental) | > 2× longer or shorter | more / less damping (or gate release) | advisory |
 | Trim | peak, true peak, active RMS at the input | > 3 dB from the preamp target (−18 dBFS average, peaks < −6 dBFS); trimming up stops at −12 dBFS peaks | `in/trim` (remit envelope: 6 dB per step) | actuatable |
 | Idle input | input peak < −40 dBFS (a source that did not play: bleed only) | always | "barely any signal: check the gain while it plays"; nothing else compared | advisory |
 | Trim (processed) | true peak after processing | > −0.5 dBTP | lower trim/makeup | advisory |
-| Low cut | energy below the reference's low corner, relative to the body | > 6 dB more (or less with your low cut far above the corner) | `filter/lowcut.on/freq` at 0.6 × corner (≤ 250 Hz) | actuatable |
-| EQ | 1/6-octave long-term spectrum difference, level-matched above the low corner, fitted with up to 3 bands + shelves (cuts ≤ 12 dB, boosts ≤ 6 dB inside the fit, no two same-sign bells within half an octave) | weighted RMS > 1.5 dB; each band ≥ 2 dB; not above 12 dB RMS (too different: a note), confidence × 6 / RMS above 6 dB | shelf / bell on the nearest free or matching band | actuatable |
+| Low cut | energy below the reference's low corner, relative to the body | > 6 dB more (or less with your low cut far above the corner) | `filter/lowcut.on/freq` at the corner of your excess (M078: the highest 24 dB/oct corner that takes off at most the excess − 3 dB, 1 dB where there is none, from half an octave below it up; lowering: 0.6 × the reference's corner), clamped to the role's range (kick 30–60 Hz, bass 25–50, toms 40–100, snare 50–120, vocals 80–200, else 20–250) | actuatable |
+| EQ | 1/6-octave long-term spectrum difference, level-matched above the low corner, smoothed ±1/3 octave and fitted with a regularised fit (M078): bells and shelves together at most 1–3 by trust (stem/channel confidence × comparability), cuts 6–12 dB by trust, boosts ≤ 6 dB, low shelf ≤ 500 Hz, high shelf ≥ 1.5 kHz, penalties on bands that cancel each other, on the summed curve beyond the limits and on gain (boosts twice), no two same-sign bells within half an octave | weighted RMS > 1.5 dB; each band ≥ 2 dB; not above 12 dB RMS (too different: a note), confidence × 6 / RMS above 6 dB | shelf / bell on the nearest free or matching band | actuatable |
 | Compressor | compression score (level-dependent crest), gain-reduction proxy, crest | score differs by > 0.25 | on/ratio/threshold | actuatable |
 | Compressor attack | transient-to-body ratio | > 3 dB | slower / faster attack | actuatable |
 | Gate (drums) | floor between hits, truncated tails | reference gated and yours bleeds ≥ 10 dB higher, or yours chopped where the reference rings | gate on/threshold/range/release | actuatable |
@@ -103,10 +146,25 @@ AdviceItem { id, kind, strip, title, detail, evidence: [{ what, reference, yours
 - Channel `notes` explain what was not compared and why (stem below the confidence floor, coarse fallback,
   compressor on with an input-tap capture).
 
+Per-tom matching (M082): the reference toms stem mixes every tom, so its loud hits' fundamentals are clustered by
+pitch (optimal 1-D k-means in semitones, then neighbours merged until each pair is ≥ 2 semitones and ≥ 2 pooled
+standard deviations apart and each cluster has ≥ 3 hits and ≥ 1.5 % of them; stray readings with fewer than 3 hits
+within ±0.7 semitone are dropped first; at most 5 clusters are kept). Setup advice drops the cluster within 100 cents
+of the reference snare's pitch (the snare's bleed), keeps the strongest 4, and assigns the kit's toms that played to
+the clusters in pitch order, each cluster once, minimising the total semitone distance. A tom's tuning item quotes its
+cluster ("#k of n", hits, spread) and carries the cluster's confidence (separation from its neighbours × hits/6);
+with fewer clusters than toms the extra tom is not compared (note); with no clusters (old summary, too few hits) the
+stem median is used as before.
+
 ## Limits / follow-ups
 
-- The EQ fit is a free fit with boosts capped at +6 dB, not a cut-preferring optimisation.
-- Toms are one stem: per-tom tuning needs a clustering of the toms stem by pitch.
+- The EQ fit is a regularised least-squares fit (M078), not a perceptual one: it matches long-term spectra, so a live
+  mic against a produced, separated vocal still gets large low-mid cuts (the reference stem is thin).
+- Toms are one stem (M082): its loud hits' pitches are clustered into up to 4 toms and each tom channel is matched to
+  the cluster nearest in pitch order. A rack tom played in few hits (≲ 6) or two toms less than ~2 semitones apart
+  merge into one cluster; a kit with more toms than clusters leaves the extra tom uncompared (with a note). The
+  reference records resolve one dominant (floor) tom plus one to three sparsely hit ones, so most per-tom items
+  carry the cluster's (lower) confidence.
 - WING delay FACTOR (note multiplier) is ignored: the TIME param is set directly.
 - Reverb decay ≈ RT60 is uncalibrated against the WING algorithms.
 - Live capture is from the strip taps (post-fader). Capturing through the solo bus (M062 sweep) and pre-processing

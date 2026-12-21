@@ -543,6 +543,9 @@ fn chan(
         summary,
         wet: None,
         section: None,
+        role_confidence: None,
+        role_overridden: false,
+        role_notes: Vec::new(),
     }
 }
 
@@ -1904,4 +1907,395 @@ fn snare_pitch_on_a_toms_is_not_compared() {
         "{:?}",
         ch.notes
     );
+}
+
+/// A reference toms stem measured as one drum (median pitch) with its clusters (M082).
+fn toms_stem(median_hz: f32, clusters: &[(f32, usize, f32)]) -> StemSetup {
+    let x = synth::drum_track(&synth::DrumSpec::tom(median_hz), FS, 6.0, 0.5, 3);
+    let mut s = capture(&[&x], FS, "tom_rack", Some(120.0));
+    let d = s.drum.as_mut().expect("drum");
+    d.toms = clusters
+        .iter()
+        .map(|&(hz, n_hits, confidence)| mix_core::setup::TomSummary {
+            fundamental_hz: hz,
+            note: format!("{hz:.0}"),
+            n_hits,
+            spread_cents: 40.0,
+            separation: 8.0,
+            confidence,
+        })
+        .collect();
+    stem(s)
+}
+
+fn tom_chan(n: u32, name: &str, role: &str, hz: f32) -> ChannelCapture {
+    let x = synth::drum_track(&synth::DrumSpec::tom(hz), FS, 6.0, 0.5, n as u64);
+    chan(
+        n,
+        name,
+        role,
+        CaptureTap::Processed,
+        capture(&[&x], FS, role, Some(120.0)),
+    )
+}
+
+/// The reference pitch quoted in a tom's tuning item (evidence "fundamental", reference side).
+fn ref_pitch(r: &SetupReport, strip: &str) -> Option<f64> {
+    r.item(&format!("setup:{strip}:drum.tuning"))?
+        .evidence
+        .iter()
+        .find(|e| e.what == "fundamental")?
+        .reference
+}
+
+/// M082: each tom channel is compared with its own cluster of the toms stem (lowest ↔ lowest), not the stem's
+/// median; a snare-bleed cluster is not a tom; a kit with more toms than clusters leaves the extra one uncompared.
+#[test]
+fn each_tom_is_matched_to_its_cluster() {
+    // the kit: floor 64 Hz, rack 103 Hz, rack 141 Hz; the reference: 70, 100, 152 and the snare's bleed at 181
+    let snare = {
+        let x = synth::drum_track(&synth::DrumSpec::snare(181.0), FS, 6.0, 0.5, 2);
+        stem(capture(&[&x], FS, "snare", Some(120.0)))
+    };
+    let t = targets(vec![
+        (
+            StemKind::Toms,
+            toms_stem(
+                76.0,
+                &[
+                    (70.0, 170, 0.9),
+                    (100.0, 12, 0.8),
+                    (152.0, 8, 0.7),
+                    (181.0, 60, 0.9),
+                ],
+            ),
+        ),
+        (StemKind::Snare, snare),
+    ]);
+    let kit = [
+        tom_chan(6, "Tom 1", "tom_rack", 141.0),
+        tom_chan(7, "Tom 2", "tom_rack", 103.0),
+        tom_chan(8, "Tom 3", "tom_floor", 64.0),
+    ];
+    let r = run(&c_default(), Some(&t), &kit, &SetupConfig::default());
+    let p = |n: u32| ref_pitch(&r, &format!("input.{n}"));
+    assert!((p(6).unwrap() - 152.0).abs() < 0.5, "{r:#?}");
+    // 103 vs 100 Hz is within a semitone: no item for Tom 2 (its own cluster; the median would have said ~76)
+    assert!(p(7).is_none(), "{:?}", p(7));
+    assert!((p(8).unwrap() - 70.0).abs() < 0.5, "{r:#?}");
+    let tune = r.item("setup:input.8:drum.tuning").unwrap();
+    assert!(tune.title.contains("tune up"), "{}", tune.title);
+    assert!(tune.detail.contains("#1 of 3"), "{}", tune.detail);
+    // confidence follows the cluster's: the weak 152 Hz cluster is trusted less than the 70 Hz one
+    assert!(
+        r.item("setup:input.6:drum.tuning").unwrap().confidence < tune.confidence,
+        "{r:#?}"
+    );
+
+    // two clusters for three toms: the rack tom farthest from any cluster is left out, with a note
+    let t2 = targets(vec![(
+        StemKind::Toms,
+        toms_stem(76.0, &[(70.0, 170, 0.9), (100.0, 12, 0.8)]),
+    )]);
+    let r2 = run(&c_default(), Some(&t2), &kit, &SetupConfig::default());
+    let left_out: Vec<_> = r2
+        .channels
+        .iter()
+        .filter(|c| c.notes.iter().any(|n| n.contains("resolves 2 toms")))
+        .collect();
+    assert_eq!(left_out.len(), 1, "{r2:#?}");
+    assert_eq!(left_out[0].name, "Tom 1");
+    assert!(r2.item("setup:input.6:drum.tuning").is_none());
+
+    // no clusters (older summary / too few hits): the stem's median, as before
+    let t3 = targets(vec![(StemKind::Toms, toms_stem(76.0, &[]))]);
+    let r3 = run(&c_default(), Some(&t3), &kit[2..], &SetupConfig::default());
+    assert!(
+        ref_pitch(&r3, "input.8").is_some_and(|p| (p - 76.0).abs() < 3.0),
+        "{r3:#?}"
+    );
+}
+
+/// `"NAME: bell -12.0 dB at 3.9 kHz vs ..."` → the band (Q 1 for bells: the title carries none).
+fn band_of_title(title: &str) -> Option<Band> {
+    let rest = title.split_once(": ")?.1;
+    let (shape, rest) = ["low shelf", "high shelf", "bell"]
+        .iter()
+        .find_map(|s| rest.strip_prefix(s).map(|r| (*s, r.trim_start())))?;
+    let w: Vec<&str> = rest.split_whitespace().collect();
+    let gain_db: f32 = w.first()?.parse().ok()?;
+    let v: f32 = w.get(3)?.parse().ok()?;
+    let freq = if w.get(4) == Some(&"kHz") {
+        v * 1000.0
+    } else {
+        v
+    };
+    Some(match shape {
+        "low shelf" => Band::LowShelf { freq, gain_db },
+        "high shelf" => Band::HighShelf { freq, gain_db },
+        _ => Band::Peak {
+            freq,
+            gain_db,
+            q: 1.0,
+        },
+    })
+}
+
+/// M078 (real kick against a record's kick stem): 24 dB more below 31 Hz than the reference was answered "low
+/// cut at 20 Hz" (0.6 × the reference's corner, clamped). The corner now follows the excess: it clears it up to
+/// where it starts, inside the kick's 30-60 Hz range.
+#[test]
+fn kick_low_cut_follows_the_excess() {
+    let k = kick(60.0);
+    let mut refk = k.clone();
+    add_curve(
+        &mut refk,
+        &[Band::LowCut {
+            freq: 40.0,
+            slope: 24,
+        }],
+    );
+    let t = targets(vec![(StemKind::Kick, stem(refk))]);
+    // yours: a sub / rumble shelf under the drum
+    let mut y = k.clone();
+    add_curve(
+        &mut y,
+        &[Band::LowShelf {
+            freq: 32.0,
+            gain_db: 20.0,
+        }],
+    );
+    let r = run(
+        &console(&Knobs::default()),
+        Some(&t),
+        &[chan(KICK, "Kick", "kick", CaptureTap::Processed, y)],
+        &SetupConfig::default(),
+    );
+    let lc = items_of(&r, AdviceKind::LowCut);
+    assert_eq!(lc.len(), 1, "{r:#?}");
+    let f = f64_of(change(lc[0], "lowcut.freq"));
+    assert!((30.0..=50.0).contains(&f), "{f}: {}", lc[0].title);
+}
+
+/// M078: the corner from the excess's shape, directly: a kick with +24 dB below ~31 Hz (the M076 fixture) cuts at
+/// 30-40 Hz; a vocal whose excess starts under the reference's 140 Hz corner cuts below it, in 80-150 Hz; the
+/// instrument range keeps a thin reference vocal (content from 400 Hz) from asking for a 300 Hz cut.
+#[test]
+fn low_cut_corner_from_the_excess_slope() {
+    use super::channel::{low_cut_corner, low_cut_range};
+    let c = ltas_centres();
+    // band power (dB) → LTAS density
+    let ltas = |bp: &dyn Fn(f32) -> f32| -> Vec<f32> {
+        c.iter().map(|&f| bp(f) - 10.0 * f.log10()).collect()
+    };
+    let hp = |fc: f32| {
+        move |f: f32| {
+            Band::LowCut {
+                freq: fc,
+                slope: 24,
+            }
+            .mag_db(FS, f)
+        }
+    };
+    let body = |f: f32| -6.0 * (f / 300.0).log2().abs();
+    // kick: reference content from ~35 Hz; yours 24 dB up below 31 Hz, falling steeply to 0 at 35 Hz
+    let refk = ltas(&|f| body(f / 0.2) + hp(35.0)(f));
+    let yk = ltas(&|f| {
+        let ex = if f < 31.0 {
+            24.0
+        } else {
+            (24.0 - 60.0 * (f / 31.0).log2()).max(0.0)
+        };
+        body(f / 0.2) + hp(35.0)(f) + ex
+    });
+    let kick = low_cut_corner(&refk, &yk, 31.0, 24).clamp(30.0, 60.0);
+    assert!((30.0..=40.0).contains(&kick), "{kick}");
+    assert_eq!(low_cut_range("kick"), (30.0, 60.0));
+    // vocal: reference from 140 Hz; yours 20 dB more below 120 Hz
+    let refv = ltas(&|f| body(f) + hp(140.0)(f));
+    let yv = ltas(&|f| body(f) + hp(140.0)(f).max(-6.0 * (120.0 / f).log2().max(0.0) - 0.0));
+    let (lo, hi) = low_cut_range("lead_vocal");
+    let v = low_cut_corner(&refv, &yv, 140.0, 24).clamp(lo, hi);
+    assert!((80.0..=150.0).contains(&v), "{v}");
+    // thin reference vocal: the range caps the corner
+    let thin = ltas(&|f| body(f * 0.6) + hp(400.0)(f));
+    let yt = ltas(&|f| body(f * 0.6) - 3.0 * (400.0 / f).log2().max(0.0));
+    let v = low_cut_corner(&thin, &yt, 400.0, 24).clamp(lo, hi);
+    assert!(v <= 200.0, "{v}");
+}
+
+/// M078 (raw vocal mics against produced vocals): the fit paired −12 dB shelves with +6 dB bells near 1 kHz and
+/// cut −12 dB at 3-4 kHz on every voice. The EQ items of a vocal never cancel each other, and their number and
+/// depth follow the trust in the match.
+#[test]
+fn vocal_eq_items_do_not_fight_each_other() {
+    use super::channel::{eq_max_bands, eq_max_cut_db};
+    let base = melodic("lead_vocal", 0.3);
+    let t = targets(vec![(StemKind::LeadVocal, stem(base.clone()))]);
+    // yours = reference − (−12 dB low shelf at 1 kHz + 6 dB bell at 1 kHz − 8 dB bell at 3.5 kHz)
+    let mut y = base.clone();
+    add_curve(
+        &mut y,
+        &[
+            Band::LowShelf {
+                freq: 1000.0,
+                gain_db: 12.0,
+            },
+            Band::Peak {
+                freq: 1000.0,
+                gain_db: -6.0,
+                q: 1.0,
+            },
+            Band::Peak {
+                freq: 3500.0,
+                gain_db: 8.0,
+                q: 1.5,
+            },
+        ],
+    );
+    let r = run(
+        &console(&Knobs::default()),
+        Some(&t),
+        &[chan(VOX, "Vox", "lead_vocal", CaptureTap::Processed, y)],
+        &SetupConfig::default(),
+    );
+    let eq = items_of(&r, AdviceKind::Eq);
+    assert!(!eq.is_empty() && eq.len() <= 3, "{r:#?}");
+    let bands: Vec<Band> = eq.iter().filter_map(|i| band_of_title(&i.title)).collect();
+    assert_eq!(bands.len(), eq.len());
+    for i in 0..bands.len() {
+        assert!(band_gain_of(&bands[i]) >= -12.0 - 1e-3, "{bands:?}");
+        for j in i + 1..bands.len() {
+            let o = mix_setup::eqfit::opposing_overlap_db(&bands[i], &bands[j], FS);
+            assert!(o <= 2.0, "{o}: {bands:?}");
+        }
+    }
+    // trust → budget
+    assert_eq!(eq_max_bands(0.0), 1);
+    assert_eq!(eq_max_bands(0.5), 2);
+    assert_eq!(eq_max_bands(1.0), 3);
+    assert_eq!(eq_max_cut_db(0.0), 6.0);
+    assert_eq!(eq_max_cut_db(1.0), 12.0);
+}
+
+fn band_gain_of(b: &Band) -> f32 {
+    match *b {
+        Band::LowCut { .. } => 0.0,
+        Band::LowShelf { gain_db, .. }
+        | Band::HighShelf { gain_db, .. }
+        | Band::Peak { gain_db, .. } => gain_db,
+    }
+}
+
+fn stem_profile(level_p50: f32) -> mix_core::StemProfile {
+    let s = |v: f32| mix_core::features::Stat {
+        p10: v - 6.0,
+        p50: v,
+        p90: v + 4.0,
+    };
+    mix_core::StemProfile {
+        level_rel_mix_db: s(level_p50),
+        erb_rel_db: vec![s(-20.0); 40],
+        crest_db: [s(12.0); 6],
+        width_db: s(-20.0),
+        onset_rate_hz: s(2.0),
+    }
+}
+
+#[test]
+fn role_confidence_gates_part_specific_advice() {
+    // M079: a lead/backing guess is compared with the whole vocals stem (with a note), a confident or user-set
+    // role with its own stem, and another guessed role at lower confidence
+    let refv = melodic("lead_vocal", 0.3);
+    let mut t = targets(vec![
+        (StemKind::LeadVocal, stem(refv.clone())),
+        (StemKind::BackingVocal, stem(refv.clone())),
+        (StemKind::Vocals, stem(refv.clone())),
+        (StemKind::Kick, stem(kick(52.0))),
+    ]);
+    let c = c_default();
+    let vox = |conf: Option<f32>, overridden: bool| {
+        let mut ch = chan(
+            VOX,
+            "VOX 2",
+            "lead_vocal",
+            CaptureTap::Processed,
+            melodic("lead_vocal", 0.3),
+        );
+        ch.role_confidence = conf;
+        ch.role_overridden = overridden;
+        ch.role_notes =
+            vec!["lead or backing unclear: 3 vocal channels sing a similar share".into()];
+        ch
+    };
+    let stem_of = |r: &SetupReport| r.channels[0].stem.clone().unwrap();
+    let r = run(
+        &c,
+        Some(&t),
+        &[vox(Some(0.4), false)],
+        &SetupConfig::default(),
+    );
+    let m = stem_of(&r);
+    assert_eq!(m.stem, StemKind::Vocals);
+    assert!(!m.fine);
+    let notes = &r.channels[0].notes;
+    assert!(notes[0].contains("3 vocal channels"), "{notes:?}");
+    assert!(notes
+        .iter()
+        .any(|n| n.contains("compared with the whole vocals stem")));
+    assert_eq!(r.channels[0].source.as_deref(), Some("lead_vocal"));
+    for (conf, ov) in [(Some(0.7), false), (None, false), (Some(0.4), true)] {
+        let r = run(&c, Some(&t), &[vox(conf, ov)], &SetupConfig::default());
+        assert_eq!(stem_of(&r).stem, StemKind::LeadVocal, "{conf:?} {ov}");
+    }
+    // a guessed kick: its own stem, confidence scaled, said so
+    let mut k = chan(KICK, "28", "kick", CaptureTap::Processed, kick(61.0));
+    let sure = run(&c, Some(&t), &[k.clone()], &SetupConfig::default());
+    k.role_confidence = Some(0.3);
+    let guess = run(&c, Some(&t), &[k], &SetupConfig::default());
+    assert_eq!(stem_of(&guess).stem, StemKind::Kick);
+    assert!((stem_of(&guess).factor - 0.6).abs() < 1e-4);
+    assert!(guess.channels[0]
+        .notes
+        .iter()
+        .any(|n| n.contains("is a guess")));
+    let tune = |r: &SetupReport| items_of(r, AdviceKind::DrumTuning)[0].confidence;
+    assert!(
+        tune(&guess) < tune(&sure) * 0.7,
+        "{} vs {}",
+        tune(&guess),
+        tune(&sure)
+    );
+
+    // the reference's split inverted (backing 16 dB over lead, M076 FOH Holy): even a confident lead is compared
+    // with the whole vocals stem, and the report says why
+    t.fine.insert(StemKind::LeadVocal, stem_profile(-21.1));
+    t.fine.insert(StemKind::BackingVocal, stem_profile(-5.2));
+    let r = run(
+        &c,
+        Some(&t),
+        &[vox(Some(0.8), false)],
+        &SetupConfig::default(),
+    );
+    assert_eq!(stem_of(&r).stem, StemKind::Vocals);
+    assert!(
+        r.notes.iter().any(|n| n.contains("looks inverted")),
+        "{:?}",
+        r.notes
+    );
+    assert!(r.channels[0]
+        .notes
+        .iter()
+        .any(|n| n.contains("looks inverted")));
+    // a plausible split (lead over backing, the records) is used as is
+    t.fine.insert(StemKind::LeadVocal, stem_profile(-7.7));
+    t.fine.insert(StemKind::BackingVocal, stem_profile(-11.5));
+    let r = run(
+        &c,
+        Some(&t),
+        &[vox(Some(0.8), false)],
+        &SetupConfig::default(),
+    );
+    assert_eq!(stem_of(&r).stem, StemKind::LeadVocal);
+    assert!(!r.notes.iter().any(|n| n.contains("inverted")));
 }

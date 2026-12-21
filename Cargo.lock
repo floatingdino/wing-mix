@@ -759,6 +759,7 @@ name = "mix-setup"
 version = "0.1.0"
 dependencies = [
  "criterion",
+ "hound",
  "mix-core",
  "mix-fixtures",
  "realfft",
@@ -1914,6 +1915,7 @@ dependencies = [
  "mix-knowledge",
  "mix-llm",
  "mix-reference",
+ "mix-setup",
  "mix-sim",
  "mix-sources",
  "mix-stems",

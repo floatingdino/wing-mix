@@ -8,6 +8,8 @@ use mix_core::bands::{BROAD6_EDGES_HZ, N_BROAD, THIRD_OCT_CENTRES_HZ};
 use mix_core::{Features, DB_FLOOR};
 use serde::{Deserialize, Serialize};
 
+use crate::pitch::{pitch_stats, PitchStats};
+
 /// Names of the six broad bands, in [`Descriptor::band_share_db`] order.
 pub const BAND_NAMES: [&str; N_BROAD] = ["sub", "low", "low_mid", "mid", "presence", "air"];
 
@@ -32,6 +34,10 @@ pub struct Descriptor {
     pub gated_fraction: f32,
     /// Channel level (RMS dBFS); only used to decide whether there is enough signal to classify.
     pub rms_dbfs: f32,
+    /// Pitch / activity cues (M079), when the descriptor was made from audio ([`Descriptor::from_mono`]); a
+    /// features snapshot alone has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pitch: Option<PitchStats>,
 }
 
 impl Descriptor {
@@ -75,15 +81,16 @@ impl Descriptor {
             onset_rate_hz: f.transients.onset_rate_hz,
             gated_fraction: f.quality.gated_fraction,
             rms_dbfs: f.loudness.rms_dbfs,
+            pitch: None,
         }
     }
 
-    /// Analyse a mono capture (e.g. a few seconds of a soloed channel) and derive its descriptor.
+    /// Analyse a mono capture (e.g. a few seconds of a soloed channel) and derive its descriptor, with the
+    /// pitch / activity cues ([`pitch_stats`]).
     pub fn from_mono(samples: &[f32], sample_rate: u32) -> Result<Self, AnalysisError> {
-        Ok(Self::from_features(&features_of_mono(
-            samples,
-            sample_rate,
-        )?))
+        let mut d = Self::from_features(&features_of_mono(samples, sample_rate)?);
+        d.pitch = pitch_stats(samples, sample_rate);
+        Ok(d)
     }
 }
 

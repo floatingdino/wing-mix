@@ -9,6 +9,7 @@ use mix_setup::tone::ltas_centres;
 use mix_setup::Instrument;
 
 use super::fx::Want;
+use super::toms;
 use super::{
     hz, item_id, match_stem, th, Actuation, AdviceItem, AdviceKind, CaptureTap, ChannelAdvice,
     ChannelCapture, Ctx, Evidence,
@@ -28,21 +29,57 @@ fn conf(a: f32, b: f32, factor: f32) -> f32 {
     ((a.max(0.0) * b.max(0.0)).sqrt() * factor).clamp(0.0, 1.0)
 }
 
+/// The role the channel is compared as (M079), and the match-factor scale for a role that is only a guess. A
+/// lead/backing vocal whose part is unclear, or against a reference whose lead/backing split is not trusted, is
+/// compared as `vocal` (the whole vocals stem); another low-confidence role keeps its stem at lower confidence.
+fn effective_role(
+    c: &ChannelCapture,
+    reference: Option<&StemTargets>,
+    notes: &mut Vec<String>,
+) -> (String, f32) {
+    let role = c.source.clone().unwrap_or_else(|| c.name.clone());
+    let conf = c.role_confidence.unwrap_or(1.0);
+    if matches!(role.as_str(), "lead_vocal" | "backing_vocal") {
+        if !c.role_confident() {
+            notes.push(format!(
+                "lead or backing unclear (role confidence {conf:.2}): compared with the whole vocals stem (lead + \
+                 backing) rather than the {} stem; set the role for part-specific advice",
+                if role == "lead_vocal" { "lead" } else { "backing" }
+            ));
+            return ("vocal".into(), 1.0);
+        }
+        if let Some(why) = reference.and_then(super::inverted_vocal_split) {
+            notes.push(why);
+            return ("vocal".into(), 1.0);
+        }
+        return (role, 1.0);
+    }
+    if !c.role_confident() && c.source.is_some() {
+        let scale = (conf / mix_sources::ROLE_CONFIDENT).clamp(0.3, 1.0);
+        notes.push(format!(
+            "role '{role}' is a guess from the audio (confidence {conf:.2}): advice confidence × {scale:.2}; set the \
+             role if it is wrong"
+        ));
+        return (role, scale);
+    }
+    (role, 1.0)
+}
+
 pub(super) fn advise(
     ctx: &Ctx<'_>,
     c: &ChannelCapture,
     reference: Option<&StemTargets>,
 ) -> (ChannelAdvice, Vec<Want>) {
-    let role = c.source.clone().unwrap_or_else(|| c.name.clone());
     let set = ctx.settings(&c.strip);
     let mut adv = ChannelAdvice {
         strip: c.strip.clone(),
         name: c.name.clone(),
         source: c.source.clone(),
         stem: None,
-        notes: Vec::new(),
+        notes: c.role_notes.clone(),
         items: Vec::new(),
     };
+    let (role, role_scale) = effective_role(c, reference, &mut adv.notes);
     let mut wants = Vec::new();
     trim(ctx, c, &set, &mut adv);
     if idle(c) {
@@ -56,18 +93,20 @@ pub(super) fn advise(
     let Some(t) = reference else {
         return (adv, wants);
     };
-    let Some((m, stem, allowed)) = match_stem(&role, t, ctx.cfg, &mut adv.notes) else {
-        if adv.notes.is_empty() {
+    let n_notes = adv.notes.len();
+    let Some((mut m, stem, allowed)) = match_stem(&role, t, ctx.cfg, &mut adv.notes) else {
+        if adv.notes.len() == n_notes {
             adv.notes
                 .push(format!("no reference stem for role '{role}'"));
         }
         return (adv, wants);
     };
+    m.factor *= role_scale;
     let factor = m.factor;
     adv.stem = Some(m);
     let inst = Instrument::from_name(&c.summary.instrument);
     if allowed.drum && inst.is_drum() {
-        drum(ctx, c, stem, factor, &mut adv);
+        drum(ctx, c, t, stem, factor, &mut adv);
     }
     if allowed.tone {
         tone(ctx, c, &set, stem, factor, &mut adv);
@@ -135,7 +174,7 @@ const IDLE_PEAK_DBFS: f32 = -40.0;
 /// Trim up only as far as input peaks at this level (headroom for louder passages than the capture).
 const TRIM_UP_PEAK_DBFS: f32 = -12.0;
 
-fn idle(c: &ChannelCapture) -> bool {
+pub(super) fn idle(c: &ChannelCapture) -> bool {
     c.tap == CaptureTap::Input && c.summary.gain.peak_dbfs < IDLE_PEAK_DBFS
 }
 
@@ -254,16 +293,38 @@ fn trim(ctx: &Ctx<'_>, c: &ChannelCapture, set: &StripSettings, adv: &mut Channe
 
 // ---------------------------------------------------------------------------------------------- drums
 
-fn drum(ctx: &Ctx<'_>, c: &ChannelCapture, stem: &StemSetup, factor: f32, adv: &mut ChannelAdvice) {
+fn drum(
+    ctx: &Ctx<'_>,
+    c: &ChannelCapture,
+    t: &StemTargets,
+    stem: &StemSetup,
+    factor: f32,
+    adv: &mut ChannelAdvice,
+) {
     let (Some(r), Some(y)) = (&stem.summary.drum, &c.summary.drum) else {
         return;
     };
     let s = ctx.s();
     let inst = Instrument::from_name(&c.summary.instrument);
     let toms = matches!(inst, Instrument::Tom | Instrument::FloorTom);
-    let f = if toms { factor * 0.6 } else { factor };
+    // M082: the toms stem mixes every tom; each tom channel is compared with its own pitch cluster
+    let tom_ref = if toms {
+        toms::reference(ctx, c, t, r)
+    } else {
+        toms::TomRef::Stem
+    };
+    let (rf, rnote, tom_conf) = match &tom_ref {
+        toms::TomRef::Cluster { tom, .. } => (tom.fundamental_hz, tom.note.clone(), tom.confidence),
+        _ => (r.fundamental_hz, r.note.clone(), 1.0),
+    };
+    let f = match tom_ref {
+        toms::TomRef::Cluster { .. } => factor * 0.85,
+        _ if toms => factor * 0.6,
+        _ => factor,
+    };
     let cf = conf(r.confidence, y.confidence, f);
-    let st = 12.0 * (r.fundamental_hz / y.fundamental_hz).log2();
+    let cf_tune = cf * tom_conf;
+    let st = 12.0 * (rf / y.fundamental_hz).log2();
     let lim = if inst == Instrument::Snare {
         th::TUNE_SNARE_ST
     } else {
@@ -271,15 +332,24 @@ fn drum(ctx: &Ctx<'_>, c: &ChannelCapture, stem: &StemSetup, factor: f32, adv: &
     } * s;
     let ev_pitch = Evidence::num(
         "fundamental",
-        Some(r.fundamental_hz as f64),
+        Some(rf as f64),
         Some(y.fundamental_hz as f64),
         "Hz",
     )
     .with_text(format!(
         "ref {:.0} Hz ({}), yours {:.0} Hz ({})",
-        r.fundamental_hz, r.note, y.fundamental_hz, y.note
+        rf, rnote, y.fundamental_hz, y.note
     ));
     let tom_far = toms && st.abs() > th::MAX_RETUNE_ST;
+    let unmatched = matches!(tom_ref, toms::TomRef::Unmatched { .. });
+    if let toms::TomRef::Unmatched { resolves } = tom_ref {
+        adv.notes.push(format!(
+            "the reference toms stem resolves {resolves} tom{}, fewer than your kit's: no reference pitch for this \
+             tom ({:.0} Hz); tuning not compared",
+            if resolves == 1 { "" } else { "s" },
+            y.fundamental_hz
+        ));
+    }
     // M076 (real multitrack): the snare mic read 139 Hz, the rack tom next to it 136 Hz; the FOH snare (the same
     // drum) read 181 Hz. A snare pitch on top of a tom's is the tom ringing in sympathy in the snare mic.
     let sympathetic = (inst == Instrument::Snare)
@@ -301,15 +371,23 @@ fn drum(ctx: &Ctx<'_>, c: &ChannelCapture, stem: &StemSetup, factor: f32, adv: &
             y.fundamental_hz
         ));
     }
-    if tom_far {
-        // the toms stem holds every tom (its median pitch): a rack tom an octave above it is not out of tune
-        adv.notes.push(format!(
-            "the reference toms stem (median {:.0} Hz) mixes every tom; this tom ({:.0} Hz) is too far from it \
-             to compare its tuning",
-            r.fundamental_hz, y.fundamental_hz
-        ));
+    if tom_far && !unmatched {
+        if let toms::TomRef::Cluster { rank, of, .. } = &tom_ref {
+            adv.notes.push(format!(
+                "the nearest reference tom (#{rank} of {of}, {rf:.0} Hz) is too far from this tom ({:.0} Hz) to \
+                 compare its tuning",
+                y.fundamental_hz
+            ));
+        } else {
+            // the toms stem holds every tom (its median pitch): a rack tom an octave above it is not out of tune
+            adv.notes.push(format!(
+                "the reference toms stem (median {:.0} Hz) mixes every tom; this tom ({:.0} Hz) is too far from it \
+                 to compare its tuning",
+                r.fundamental_hz, y.fundamental_hz
+            ));
+        }
     }
-    if st.abs() > lim && st.is_finite() && !tom_far && sympathetic.is_none() {
+    if st.abs() > lim && st.is_finite() && !tom_far && !unmatched && sympathetic.is_none() {
         let dir = if st < 0.0 { "down" } else { "up" };
         // beyond a few semitones a head cannot get there (slack or choked): a different drum, or a layered /
         // sampled reference; say so rather than "tune down 10 semitones", and trust it less (M076)
@@ -318,19 +396,19 @@ fn drum(ctx: &Ctx<'_>, c: &ChannelCapture, stem: &StemSetup, factor: f32, adv: &
             format!(
                 "{}: ref fundamental {:.0} Hz ({}), yours {:.0} Hz ({}): {:.0} semitones apart, too far to retune; \
                  a different drum or a layered reference: shape around {:.0} Hz with EQ",
-                c.name, r.fundamental_hz, r.note, y.fundamental_hz, y.note, st.abs(), r.fundamental_hz
+                c.name, rf, rnote, y.fundamental_hz, y.note, st.abs(), rf
             )
         } else {
             format!(
                 "{}: ref fundamental {:.0} Hz ({}), yours {:.0} Hz ({}): tune {dir} ~{:.0} semitone{} or support {:.0} Hz with EQ",
                 c.name,
-                r.fundamental_hz,
-                r.note,
+                rf,
+                rnote,
                 y.fundamental_hz,
                 y.note,
                 st.abs(),
                 if st.abs().round() == 1.0 { "" } else { "s" },
-                r.fundamental_hz
+                rf
             )
         };
         adv.items.push(AdviceItem {
@@ -338,7 +416,13 @@ fn drum(ctx: &Ctx<'_>, c: &ChannelCapture, stem: &StemSetup, factor: f32, adv: &
             kind: AdviceKind::DrumTuning,
             strip: c.strip.clone(),
             title,
-            detail: if toms {
+            detail: if let toms::TomRef::Cluster { tom, rank, of } = &tom_ref {
+                format!(
+                    "compared with reference tom #{rank} of {of} (lowest = 1): the toms stem's pitch cluster of \
+                     {} hits, spread {:.0} cents; matched to your toms by pitch order and distance",
+                    tom.n_hits, tom.spread_cents
+                )
+            } else if toms {
                 "the reference toms stem mixes every tom: compared with its median pitch; keep your toms' \
                  intervals and move the set"
                     .into()
@@ -351,7 +435,7 @@ fn drum(ctx: &Ctx<'_>, c: &ChannelCapture, stem: &StemSetup, factor: f32, adv: &
                 ev_pitch.clone(),
                 Evidence::num("interval", Some(0.0), Some(-st as f64), "semitones"),
             ],
-            confidence: if far { cf * 0.5 } else { cf },
+            confidence: if far { cf_tune * 0.5 } else { cf_tune },
             actuation: Actuation::Advisory {
                 reason: "drum tuning is done on the instrument".into(),
             },
@@ -533,10 +617,19 @@ fn tone(
     let mut proposed_cut: Option<Band> = None;
     if let Some(fc) = fc {
         let excess = low_share_db(&y, fc) - low_share_db(&r.ltas_db, fc);
-        // well below the reference's corner (the corner is where its content starts, not where its filter sat):
-        // enough to clear rumble/proximity, never into the body
-        let rec = (fc * 0.6).clamp(20.0, 250.0);
         let cur = set.lowcut;
+        let slope = cur.map_or(24, |l| l.slope.min(255) as u8);
+        let range = low_cut_range(c.source.as_deref().unwrap_or(&c.name));
+        let rec = if excess > 0.0 {
+            // M078: from where your excess over the reference starts and how steeply it rises (a 24 dB excess
+            // below 31 Hz on a kick is a cut at ~33 Hz, not at 0.6 × the corner = 20 Hz)
+            low_cut_corner(&r.ltas_db, &y, fc, slope)
+        } else {
+            // thinner than the reference: well below its corner (where its content starts, not where its
+            // filter sat)
+            fc * 0.6
+        }
+        .clamp(range.0, range.1);
         let ev = vec![
             Evidence::num(
                 "low corner",
@@ -553,10 +646,7 @@ fn tone(
         ];
         let lim = th::LOW_EXCESS_DB * s;
         let item = if excess > lim && cur.is_none_or(|l| !l.on || l.freq_hz < rec as f64 * 0.85) {
-            proposed_cut = Some(Band::LowCut {
-                freq: rec,
-                slope: cur.map_or(24, |l| l.slope.min(255) as u8),
-            });
+            proposed_cut = Some(Band::LowCut { freq: rec, slope });
             let mut changes: Vec<ParamChange> = Vec::new();
             changes.extend(ctx.value(&c.strip, "filter/lowcut.freq", Value::Float(rec as f64)));
             changes.extend(ctx.value(&c.strip, "filter/lowcut.on", Value::Bool(true)));
@@ -609,7 +699,8 @@ fn tone(
                 strip: c.strip.clone(),
                 title,
                 detail: "compares the energy below the reference stem's low corner (where its band power comes \
-                         within 15 dB of its maximum) relative to the body"
+                         within 15 dB of its maximum) relative to the body; the cut sits where your excess over \
+                         the reference starts, within the instrument's range"
                     .into(),
                 evidence: ev,
                 confidence: cf,
@@ -649,18 +740,31 @@ fn tone(
     }
     let off = raw.iter().zip(&w).map(|(d, w)| d * w).sum::<f32>() / wsum;
     let diff: Vec<f32> = raw.iter().map(|d| d - off).collect();
+    // M078: how far apart the spectra are and how much the stem is trusted set how much EQ the fit may use: on raw
+    // vocal mics against produced vocals the plain fit paired −12 dB shelves with +6 dB bells and cut −12 dB at
+    // 3-4 kHz on every voice
+    let spread = eqfit::spread_db(&diff, &w);
+    let trust = cf * (th::EQ_TRUST_RMS_DB / spread.max(1e-3)).clamp(0.25, 1.0);
     let opts = EqFitOptions {
         fs: FS,
         max_peaks: 3,
         allow_low_cut: false,
         allow_shelves: true,
         min_gain_db: 1.5 * s,
-        max_gain_db: 12.0,
+        max_gain_db: eq_max_cut_db(trust),
         // cut before boost, inside the fit (M076): the other bands must not lean on a boost that gets capped
         max_boost_db: Some(MAX_BOOST_DB),
         q_min: 0.5,
-        q_max: 4.0,
+        q_max: 3.0,
         target_rms_db: 0.75 * s,
+        max_bands: eq_max_bands(trust),
+        low_shelf_max_hz: 500.0,
+        high_shelf_min_hz: 1500.0,
+        opposition_weight: 1.0,
+        overshoot_weight: 1.0,
+        gain_weight: 0.02,
+        boost_weight: 2.0,
+        smooth_oct: 1.0 / 3.0,
     };
     let fit = eqfit::fit(&freqs, &diff, Some(&w), &opts);
     if fit.initial_rms_db < th::EQ_RMS_DB * s {
@@ -735,9 +839,9 @@ fn tone(
             strip: c.strip.clone(),
             title,
             detail: format!(
-                "1/6-octave long-term spectra (level-matched) differ by {:.1} dB RMS; fitted as up to 3 bands (fit \
+                "1/6-octave long-term spectra (level-matched) differ by {:.1} dB RMS; fitted as up to {} bands (fit \
                  leaves {:.1} dB)",
-                fit.initial_rms_db, fit.rms_error_db
+                fit.initial_rms_db, opts.max_bands, fit.rms_error_db
             ),
             evidence: vec![Evidence::num(
                 "spectrum difference at band",
@@ -750,6 +854,82 @@ fn tone(
             section: None,
         });
     }
+}
+
+/// Most EQ bands for a match trusted `trust` (stem/channel confidence × comparability, 0..1): 1 to 3.
+pub(crate) fn eq_max_bands(trust: f32) -> usize {
+    (1.0 + 2.0 * trust.clamp(0.0, 1.0)).round() as usize
+}
+
+/// Deepest EQ cut (dB) for a match trusted `trust`: 6 dB (barely trusted) to 12 dB.
+pub(crate) fn eq_max_cut_db(trust: f32) -> f32 {
+    6.0 + 6.0 * trust.clamp(0.0, 1.0)
+}
+
+/// Instrument-sane low-cut range (Hz) for a role (or strip name).
+pub(crate) fn low_cut_range(role: &str) -> (f32, f32) {
+    let r = role.to_ascii_lowercase();
+    if r.contains("kick") {
+        (30.0, 60.0)
+    } else if r.contains("bass") {
+        (25.0, 50.0)
+    } else if r.contains("vocal") || r.contains("vox") {
+        (80.0, 200.0)
+    } else if r.contains("tom") {
+        (40.0, 100.0)
+    } else if r.contains("snare") {
+        (50.0, 120.0)
+    } else {
+        (20.0, 250.0)
+    }
+}
+
+/// Low-cut corner (Hz) from the shape of your low-end excess over the reference (`ref_ltas`, `yours`; LTAS dB),
+/// `fc` the reference's low corner: your spectrum is level-matched to the reference over its body (from `fc`
+/// up, where it is within 15 dB of its peak band power), and the corner is the highest one (1/12-octave grid,
+/// 15 Hz .. 2 × `fc`) whose `slope` dB/oct high-pass takes off at most your excess − 3 dB (and 1 dB where there is
+/// none) from half an octave below it up: it clears the excess up to where it starts and leaves the body alone
+/// (a corner at the reference's content edge would cut into a live source's body). With no usable body:
+/// `fc` × 0.6.
+pub(crate) fn low_cut_corner(ref_ltas: &[f32], yours: &[f32], fc: f32, slope: u8) -> f32 {
+    let c = ltas_centres();
+    let bp_r = band_power(ref_ltas, &c);
+    let bp_y = band_power(yours, &c);
+    let mr = bp_r
+        .iter()
+        .zip(&c)
+        .filter(|(_, f)| (30.0..=16_000.0).contains(*f))
+        .map(|(v, _)| *v)
+        .fold(f32::MIN, f32::max);
+    let body: Vec<f32> = (0..c.len())
+        .filter(|&i| c[i] >= fc && c[i] <= 16_000.0 && bp_r[i] >= mr - 15.0)
+        .map(|i| bp_y[i] - bp_r[i])
+        .collect();
+    if body.is_empty() {
+        return fc * 0.6;
+    }
+    let off = mix_setup::util::median(&body);
+    // your excess (dB) per band up to two octaves above the corner
+    let ex: Vec<(f32, f32)> = (0..c.len())
+        .filter(|&i| c[i] >= 20.0 && c[i] <= fc * 4.0)
+        .map(|i| (c[i], (bp_y[i] - bp_r[i] - off).max(0.0)))
+        .collect();
+    let mut best = None;
+    let mut f = 15.0f32;
+    while f <= fc * 2.0 {
+        let cut = Band::LowCut { freq: f, slope };
+        // checked from half an octave under the corner up: further down the cut may take off more than the
+        // excess (both have rumble there; it is below the instrument)
+        if ex
+            .iter()
+            .filter(|(x, _)| *x >= f * std::f32::consts::FRAC_1_SQRT_2)
+            .all(|&(x, e)| -cut.mag_db(FS, x) <= (e - 3.0).max(1.0))
+        {
+            best = Some(f);
+        }
+        f *= 2f32.powf(1.0 / 12.0);
+    }
+    best.unwrap_or(fc * 0.6)
 }
 
 fn band_freq(b: &Band) -> f32 {

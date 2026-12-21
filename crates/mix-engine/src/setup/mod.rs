@@ -45,6 +45,7 @@ mod channel;
 mod fx;
 #[cfg(test)]
 mod tests;
+mod toms;
 
 use mix_core::action::{Action, ParamChange};
 use mix_core::ids::{ParamId, StripId};
@@ -103,6 +104,28 @@ pub struct ChannelCapture {
     /// Reference section label the capture was taken in (dynamics compare with the stem in that section).
     #[serde(default)]
     pub section: Option<String>,
+    /// Confidence of `source` (mix-sources, 0..1; M079). Below [`mix_sources::ROLE_CONFIDENT`] the role is a guess:
+    /// lead/backing vocals are compared with the whole vocals stem, other roles at lower confidence, with a note.
+    /// `None`: unknown (treated as confident).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_confidence: Option<f32>,
+    /// The user set the role (an override always counts as confident).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub role_overridden: bool,
+    /// Why the role was chosen across the show (lead/backing split), shown with the channel's advice.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub role_notes: Vec<String>,
+}
+
+impl ChannelCapture {
+    /// The role is trusted for role-specific advice (set by the user, unknown confidence, or ≥
+    /// [`mix_sources::ROLE_CONFIDENT`]).
+    pub fn role_confident(&self) -> bool {
+        self.role_overridden
+            || self
+                .role_confidence
+                .is_none_or(|c| c >= mix_sources::ROLE_CONFIDENT)
+    }
 }
 
 /// Tunables.
@@ -402,6 +425,8 @@ pub fn stem_for_role(role: &str) -> Option<(Option<StemKind>, StemKind)> {
         "keys_synth" | "keys" => (Some(OtherRest), Other),
         "lead_vocal" => (Some(LeadVocal), Vocals),
         "backing_vocal" => (Some(BackingVocal), Vocals),
+        // a vocal whose part (lead or backing) is unclear, or a reference whose split is not trusted (M079)
+        "vocal" => (None, Vocals),
         _ => return None,
     })
 }
@@ -483,6 +508,15 @@ pub(crate) fn match_stem<'t>(
     // coarse fallback
     let (factor, allowed, why) = match (role, coarse) {
         (_, StemKind::Bass) => (1.0, Allowed::ALL, None),
+        // the caller said why (unclear part / inverted reference split)
+        ("vocal", StemKind::Vocals) => (
+            0.6,
+            Allowed {
+                drum: false,
+                ..Allowed::ALL
+            },
+            None,
+        ),
         ("lead_vocal", StemKind::Vocals) => (
             0.7,
             Allowed {
@@ -514,6 +548,24 @@ pub(crate) fn match_stem<'t>(
         notes.push(w.into());
     }
     pick(coarse, false, factor, allowed, notes)
+}
+
+/// The reference's lead stem must not sit this far (dB, p50 level re the mix) under its backing stem: beyond it
+/// the karaoke split is not trusted (M076: FOH Show / Holy, a blend of three similar voices, put the blend in
+/// "backing" at −5 dB and left "lead" at −16 / −21 dB).
+pub const INVERTED_SPLIT_DB: f32 = 6.0;
+
+/// Why the reference's lead/backing split is not trusted, if it is not: the backing stem is much louder than the
+/// lead (median level re the mix).
+pub fn inverted_vocal_split(t: &StemTargets) -> Option<String> {
+    let lead = t.get(StemKind::LeadVocal)?.level_rel_mix_db.p50;
+    let backing = t.get(StemKind::BackingVocal)?.level_rel_mix_db.p50;
+    (backing - lead > INVERTED_SPLIT_DB).then(|| {
+        format!(
+            "the reference's lead/backing split looks inverted (backing {backing:.0} dB vs lead {lead:.0} dB re the \
+             mix, median): probably a blend of similar voices; vocal channels are compared with the whole vocals stem"
+        )
+    })
 }
 
 /// Thresholds (before scrutiny).
@@ -675,7 +727,11 @@ pub fn report(input: &SetupInput<'_>, kb: &KnowledgeBase, cfg: &SetupConfig) -> 
              cascade; fewer, lower-confidence items"
                 .into(),
         ),
-        ReferenceDepth::Fine => {}
+        ReferenceDepth::Fine => {
+            if let Some(why) = reference.and_then(inverted_vocal_split) {
+                notes.push(why);
+            }
+        }
     }
     let mut channels = Vec::new();
     let mut fx_wants: Vec<fx::Want> = Vec::new();

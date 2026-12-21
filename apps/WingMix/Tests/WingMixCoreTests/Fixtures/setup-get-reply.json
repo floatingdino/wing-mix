@@ -10,7 +10,7 @@
    {"stem":"LeadVocal","path":"vocals/lead","parent":"Vocals","fine":true,"confidence":0.9,"bleed_db":-25.0,"measured":true}]},
  "report":{"depth":"fine","computed_unix":1797776000.0,"reference":"/refs/Holy Forever.wav",
   "counts":{"items":5,"open":4,"actuatable":2,"advisory":2,"dismissed":1,"channels":2,"fx":1},
-  "measured":[{"strip":"input.1","role":"kick"},{"strip":"input.13","role":"lead_vocal"}],
+  "measured":[{"strip":"input.1","role":"kick","confidence":0.97,"confident":true,"overridden":false,"notes":[]},{"strip":"input.13","role":"lead_vocal","confidence":0.4,"confident":false,"overridden":false,"notes":["lead or backing unclear"]}],
   "notes":["stem separation was fine","VOX 2: silent during the capture, skipped"],
   "channels":[
    {"strip":"input.1","name":"KICK","source":"kick","stem":{"stem":"Kick","fine":true,"factor":1.0,"stem_confidence":0.85},"notes":[],

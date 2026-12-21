@@ -9,7 +9,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Bump when a field or its meaning changes (stored reference summaries with another version are ignored).
-pub const SETUP_SUMMARY_VERSION: u32 = 2;
+pub const SETUP_SUMMARY_VERSION: u32 = 3;
 
 /// Gain staging of the source as captured (dBFS at the capture point).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -76,6 +76,23 @@ pub struct DrumSummary {
     /// Batter click energy relative to the whole hit (dB).
     pub click_db: f32,
     pub n_hits: usize,
+    pub confidence: f32,
+    /// Toms stems (M082): the toms heard, low → high pitch (empty: not clustered / one stem-wide reading).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub toms: Vec<TomSummary>,
+}
+
+/// One tom clustered out of a stem that mixes several (M082).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TomSummary {
+    pub fundamental_hz: f32,
+    /// Note name ("C#2").
+    pub note: String,
+    pub n_hits: usize,
+    /// Pitch scatter of its hits (cents, standard deviation).
+    pub spread_cents: f32,
+    /// Distance to the nearest neighbouring cluster in pooled standard deviations (0 when it is the only one).
+    pub separation: f32,
     pub confidence: f32,
 }
 
@@ -197,6 +214,11 @@ mod tests {
                 drum: Some(DrumSummary {
                     fundamental_hz: 52.0,
                     note: "G#1".into(),
+                    toms: vec![TomSummary {
+                        fundamental_hz: 68.0,
+                        n_hits: 9,
+                        ..Default::default()
+                    }],
                     ..Default::default()
                 }),
                 ..Default::default()

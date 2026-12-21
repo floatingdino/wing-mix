@@ -29,3 +29,4 @@ scaffolding/IO/GUI (see `model:` in each task), (6) update this file.
 - 2026-12-21: M074 merged (mix_engine::setup, mix_core::setup). M076 blocked on fine-weights approval. Follow-ups: EQ prefer-cuts, per-tom pitch split, WING delay FACTOR, FX decay vs RT60 calibration, fine_cascade mock test ~8.7 s.
 - 2026-12-21: M075 merged. Follow-ups: solo-sweep/pre-processing/wet/section captures for setup, keep/revert for direct apply, role override, X32 setup items. Only M076 left (blocked on weights approval).
 - 2026-12-21: M076 merged (real fixtures: same-kit drum pitches within 0.4 st across songs; 8 real-audio bug fixes; follow-ups in the M076 task log). Fine-profile install fixed (audioread, numpy 2, uv run --no-sync).
+- 2026-12-21: M078 (regularised EQ fit, slope low cut) and M079 (setup roles + override) merged; conflict in setup/tests.rs (both appended) resolved by keeping both. Whole-show lead/backing folded into M081; M083 added (low-cut ceiling, keys fallback).

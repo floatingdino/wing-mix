@@ -430,6 +430,12 @@ final class AppModel {
         await refreshStatus()
     }
 
+    /// Set (or with `nil` clear) a channel's role for setup feedback (M079, persisted per console + scene).
+    func setSetupRole(_ strip: String, _ role: String?) async {
+        await send("setup_set_role", SetupLogic.setRoleArgs(strip: strip, role: role))
+        await refreshSetup()
+    }
+
     func dismissSetup(_ id: String, _ dismissed: Bool = true) async {
         await send("setup_dismiss", ["item": .string(id), "dismissed": .bool(dismissed)])
         await refreshSetup()
