@@ -349,7 +349,19 @@ impl LlmBridge {
 
         let env: Option<CliEnvelope> = serde_json::from_slice(&stdout).ok();
         if !status.success() {
-            let msg = String::from_utf8_lossy(&stderr).trim().to_owned();
+            let mut msg = String::from_utf8_lossy(&stderr).trim().to_owned();
+            // The CLI reports API/auth failures (e.g. an expired login) in the JSON envelope on stdout, with an
+            // empty stderr; surface that text so the GUI/log says why instead of a bare exit status.
+            if let Some(r) = env
+                .as_ref()
+                .filter(|e| e.is_error)
+                .and_then(|e| e.result.as_deref())
+            {
+                if !msg.is_empty() {
+                    msg.push_str("; ");
+                }
+                msg.push_str(r.trim());
+            }
             return Err(LlmError::Cli(format!("exit {status}: {msg}")));
         }
         let env =
@@ -527,6 +539,17 @@ mod tests {
         assert_eq!(a.usage.input_tokens, Some(10));
         assert_eq!(b.usage_log().len(), 1);
         assert_eq!(b.total_cost_usd(), 0.5);
+    }
+
+    #[test]
+    fn failed_exit_reports_the_envelope_error() {
+        let b = fake(
+            "autherr",
+            r#"echo '{"is_error":true,"result":"Failed to authenticate: login expired"}'; exit 1"#,
+            |_| {},
+        );
+        let e = b.ask::<Out>("t", "{}", &schema()).unwrap_err();
+        assert!(format!("{e:?}").contains("login expired"), "{e:?}");
     }
 
     #[test]
