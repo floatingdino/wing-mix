@@ -1905,3 +1905,174 @@ fn snare_pitch_on_a_toms_is_not_compared() {
         ch.notes
     );
 }
+
+/// `"NAME: bell -12.0 dB at 3.9 kHz vs ..."` → the band (Q 1 for bells: the title carries none).
+fn band_of_title(title: &str) -> Option<Band> {
+    let rest = title.split_once(": ")?.1;
+    let (shape, rest) = ["low shelf", "high shelf", "bell"]
+        .iter()
+        .find_map(|s| rest.strip_prefix(s).map(|r| (*s, r.trim_start())))?;
+    let w: Vec<&str> = rest.split_whitespace().collect();
+    let gain_db: f32 = w.first()?.parse().ok()?;
+    let v: f32 = w.get(3)?.parse().ok()?;
+    let freq = if w.get(4) == Some(&"kHz") {
+        v * 1000.0
+    } else {
+        v
+    };
+    Some(match shape {
+        "low shelf" => Band::LowShelf { freq, gain_db },
+        "high shelf" => Band::HighShelf { freq, gain_db },
+        _ => Band::Peak {
+            freq,
+            gain_db,
+            q: 1.0,
+        },
+    })
+}
+
+/// M078 (real kick against a record's kick stem): 24 dB more below 31 Hz than the reference was answered "low
+/// cut at 20 Hz" (0.6 × the reference's corner, clamped). The corner now follows the excess: it clears it up to
+/// where it starts, inside the kick's 30-60 Hz range.
+#[test]
+fn kick_low_cut_follows_the_excess() {
+    let k = kick(60.0);
+    let mut refk = k.clone();
+    add_curve(
+        &mut refk,
+        &[Band::LowCut {
+            freq: 40.0,
+            slope: 24,
+        }],
+    );
+    let t = targets(vec![(StemKind::Kick, stem(refk))]);
+    // yours: a sub / rumble shelf under the drum
+    let mut y = k.clone();
+    add_curve(
+        &mut y,
+        &[Band::LowShelf {
+            freq: 32.0,
+            gain_db: 20.0,
+        }],
+    );
+    let r = run(
+        &console(&Knobs::default()),
+        Some(&t),
+        &[chan(KICK, "Kick", "kick", CaptureTap::Processed, y)],
+        &SetupConfig::default(),
+    );
+    let lc = items_of(&r, AdviceKind::LowCut);
+    assert_eq!(lc.len(), 1, "{r:#?}");
+    let f = f64_of(change(lc[0], "lowcut.freq"));
+    assert!((30.0..=50.0).contains(&f), "{f}: {}", lc[0].title);
+}
+
+/// M078: the corner from the excess's shape, directly: a kick with +24 dB below ~31 Hz (the M076 fixture) cuts at
+/// 30-40 Hz; a vocal whose excess starts under the reference's 140 Hz corner cuts below it, in 80-150 Hz; the
+/// instrument range keeps a thin reference vocal (content from 400 Hz) from asking for a 300 Hz cut.
+#[test]
+fn low_cut_corner_from_the_excess_slope() {
+    use super::channel::{low_cut_corner, low_cut_range};
+    let c = ltas_centres();
+    // band power (dB) → LTAS density
+    let ltas = |bp: &dyn Fn(f32) -> f32| -> Vec<f32> {
+        c.iter().map(|&f| bp(f) - 10.0 * f.log10()).collect()
+    };
+    let hp = |fc: f32| {
+        move |f: f32| {
+            Band::LowCut {
+                freq: fc,
+                slope: 24,
+            }
+            .mag_db(FS, f)
+        }
+    };
+    let body = |f: f32| -6.0 * (f / 300.0).log2().abs();
+    // kick: reference content from ~35 Hz; yours 24 dB up below 31 Hz, falling steeply to 0 at 35 Hz
+    let refk = ltas(&|f| body(f / 0.2) + hp(35.0)(f));
+    let yk = ltas(&|f| {
+        let ex = if f < 31.0 {
+            24.0
+        } else {
+            (24.0 - 60.0 * (f / 31.0).log2()).max(0.0)
+        };
+        body(f / 0.2) + hp(35.0)(f) + ex
+    });
+    let kick = low_cut_corner(&refk, &yk, 31.0, 24).clamp(30.0, 60.0);
+    assert!((30.0..=40.0).contains(&kick), "{kick}");
+    assert_eq!(low_cut_range("kick"), (30.0, 60.0));
+    // vocal: reference from 140 Hz; yours 20 dB more below 120 Hz
+    let refv = ltas(&|f| body(f) + hp(140.0)(f));
+    let yv = ltas(&|f| body(f) + hp(140.0)(f).max(-6.0 * (120.0 / f).log2().max(0.0) - 0.0));
+    let (lo, hi) = low_cut_range("lead_vocal");
+    let v = low_cut_corner(&refv, &yv, 140.0, 24).clamp(lo, hi);
+    assert!((80.0..=150.0).contains(&v), "{v}");
+    // thin reference vocal: the range caps the corner
+    let thin = ltas(&|f| body(f * 0.6) + hp(400.0)(f));
+    let yt = ltas(&|f| body(f * 0.6) - 3.0 * (400.0 / f).log2().max(0.0));
+    let v = low_cut_corner(&thin, &yt, 400.0, 24).clamp(lo, hi);
+    assert!(v <= 200.0, "{v}");
+}
+
+/// M078 (raw vocal mics against produced vocals): the fit paired −12 dB shelves with +6 dB bells near 1 kHz and
+/// cut −12 dB at 3-4 kHz on every voice. The EQ items of a vocal never cancel each other, and their number and
+/// depth follow the trust in the match.
+#[test]
+fn vocal_eq_items_do_not_fight_each_other() {
+    use super::channel::{eq_max_bands, eq_max_cut_db};
+    let base = melodic("lead_vocal", 0.3);
+    let t = targets(vec![(StemKind::LeadVocal, stem(base.clone()))]);
+    // yours = reference − (−12 dB low shelf at 1 kHz + 6 dB bell at 1 kHz − 8 dB bell at 3.5 kHz)
+    let mut y = base.clone();
+    add_curve(
+        &mut y,
+        &[
+            Band::LowShelf {
+                freq: 1000.0,
+                gain_db: 12.0,
+            },
+            Band::Peak {
+                freq: 1000.0,
+                gain_db: -6.0,
+                q: 1.0,
+            },
+            Band::Peak {
+                freq: 3500.0,
+                gain_db: 8.0,
+                q: 1.5,
+            },
+        ],
+    );
+    let r = run(
+        &console(&Knobs::default()),
+        Some(&t),
+        &[chan(VOX, "Vox", "lead_vocal", CaptureTap::Processed, y)],
+        &SetupConfig::default(),
+    );
+    let eq = items_of(&r, AdviceKind::Eq);
+    assert!(!eq.is_empty() && eq.len() <= 3, "{r:#?}");
+    let bands: Vec<Band> = eq.iter().filter_map(|i| band_of_title(&i.title)).collect();
+    assert_eq!(bands.len(), eq.len());
+    for i in 0..bands.len() {
+        assert!(band_gain_of(&bands[i]) >= -12.0 - 1e-3, "{bands:?}");
+        for j in i + 1..bands.len() {
+            let o = mix_setup::eqfit::opposing_overlap_db(&bands[i], &bands[j], FS);
+            assert!(o <= 2.0, "{o}: {bands:?}");
+        }
+    }
+    // trust → budget
+    assert_eq!(eq_max_bands(0.0), 1);
+    assert_eq!(eq_max_bands(0.5), 2);
+    assert_eq!(eq_max_bands(1.0), 3);
+    assert_eq!(eq_max_cut_db(0.0), 6.0);
+    assert_eq!(eq_max_cut_db(1.0), 12.0);
+}
+
+fn band_gain_of(b: &Band) -> f32 {
+    match *b {
+        Band::LowCut { .. } => 0.0,
+        Band::LowShelf { gain_db, .. }
+        | Band::HighShelf { gain_db, .. }
+        | Band::Peak { gain_db, .. } => gain_db,
+    }
+}

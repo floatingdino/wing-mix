@@ -244,12 +244,34 @@ fn mis_set_vocal_strip_is_flagged_with_the_right_direction() {
     let after = capture(&[&vox_post(&sim)], fs, "lead_vocal", None);
     let before = &chans[0].summary;
     let refd = &targets.setup[&StemKind::LeadVocal].summary.dynamics;
+    // comp_score saturates at 1 for a compressor this heavy: one step (ratio 10 → 5) leaves it there; it moved
+    // only while the low cut over-cut (250 Hz against the reference's 100 Hz, before M078). The level spread and
+    // the loudness range show the compression easing.
     assert!(
         (after.dynamics.comp_score - refd.comp_score).abs()
-            < (before.dynamics.comp_score - refd.comp_score).abs(),
+            <= (before.dynamics.comp_score - refd.comp_score).abs(),
         "comp score ref {} before {} after {}",
         refd.comp_score,
         before.dynamics.comp_score,
         after.dynamics.comp_score
     );
+    for (what, r, b, a) in [
+        (
+            "level spread",
+            refd.level_spread_db,
+            before.dynamics.level_spread_db,
+            after.dynamics.level_spread_db,
+        ),
+        (
+            "LRA",
+            refd.lra_db,
+            before.dynamics.lra_db,
+            after.dynamics.lra_db,
+        ),
+    ] {
+        assert!(
+            (a - r).abs() < (b - r).abs(),
+            "{what}: ref {r} before {b} after {a}"
+        );
+    }
 }

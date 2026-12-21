@@ -43,8 +43,8 @@ Thresholds below are at scrutiny 1.0; they scale with `SetupConfig::scrutiny` (M
 | Trim | peak, true peak, active RMS at the input | > 3 dB from the preamp target (−18 dBFS average, peaks < −6 dBFS); trimming up stops at −12 dBFS peaks | `in/trim` (remit envelope: 6 dB per step) | actuatable |
 | Idle input | input peak < −40 dBFS (a source that did not play: bleed only) | always | "barely any signal: check the gain while it plays"; nothing else compared | advisory |
 | Trim (processed) | true peak after processing | > −0.5 dBTP | lower trim/makeup | advisory |
-| Low cut | energy below the reference's low corner, relative to the body | > 6 dB more (or less with your low cut far above the corner) | `filter/lowcut.on/freq` at 0.6 × corner (≤ 250 Hz) | actuatable |
-| EQ | 1/6-octave long-term spectrum difference, level-matched above the low corner, fitted with up to 3 bands + shelves (cuts ≤ 12 dB, boosts ≤ 6 dB inside the fit, no two same-sign bells within half an octave) | weighted RMS > 1.5 dB; each band ≥ 2 dB; not above 12 dB RMS (too different: a note), confidence × 6 / RMS above 6 dB | shelf / bell on the nearest free or matching band | actuatable |
+| Low cut | energy below the reference's low corner, relative to the body | > 6 dB more (or less with your low cut far above the corner) | `filter/lowcut.on/freq` at the corner of your excess (M078: the highest 24 dB/oct corner that takes off at most the excess − 3 dB, 1 dB where there is none, from half an octave below it up; lowering: 0.6 × the reference's corner), clamped to the role's range (kick 30–60 Hz, bass 25–50, toms 40–100, snare 50–120, vocals 80–200, else 20–250) | actuatable |
+| EQ | 1/6-octave long-term spectrum difference, level-matched above the low corner, smoothed ±1/3 octave and fitted with a regularised fit (M078): bells and shelves together at most 1–3 by trust (stem/channel confidence × comparability), cuts 6–12 dB by trust, boosts ≤ 6 dB, low shelf ≤ 500 Hz, high shelf ≥ 1.5 kHz, penalties on bands that cancel each other, on the summed curve beyond the limits and on gain (boosts twice), no two same-sign bells within half an octave | weighted RMS > 1.5 dB; each band ≥ 2 dB; not above 12 dB RMS (too different: a note), confidence × 6 / RMS above 6 dB | shelf / bell on the nearest free or matching band | actuatable |
 | Compressor | compression score (level-dependent crest), gain-reduction proxy, crest | score differs by > 0.25 | on/ratio/threshold | actuatable |
 | Compressor attack | transient-to-body ratio | > 3 dB | slower / faster attack | actuatable |
 | Gate (drums) | floor between hits, truncated tails | reference gated and yours bleeds ≥ 10 dB higher, or yours chopped where the reference rings | gate on/threshold/range/release | actuatable |
@@ -105,7 +105,8 @@ AdviceItem { id, kind, strip, title, detail, evidence: [{ what, reference, yours
 
 ## Limits / follow-ups
 
-- The EQ fit is a free fit with boosts capped at +6 dB, not a cut-preferring optimisation.
+- The EQ fit is a regularised least-squares fit (M078), not a perceptual one: it matches long-term spectra, so a live
+  mic against a produced, separated vocal still gets large low-mid cuts (the reference stem is thin).
 - Toms are one stem: per-tom tuning needs a clustering of the toms stem by pitch.
 - WING delay FACTOR (note multiplier) is ignored: the TIME param is set directly.
 - Reverb decay ≈ RT60 is uncalibrated against the WING algorithms.

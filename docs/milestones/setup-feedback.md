@@ -185,11 +185,10 @@ Directions, checked against the material (fixtures/README.md has no per-song lis
 
 ## Open issues
 
-- Vocal EQ fits on raw mics against produced vocals: opposing moves (−12 dB low shelf near 1 kHz plus +6 dB bells)
-  and a recurring −12 dB bell at 3–4 kHz. The comparability gate and the ±6 dB cap reduce it; a regularised fit
-  (fewer, smaller bands) is still needed.
-- Low cut for a large sub excess: the corner rule (0.6 × the band edge) gives "low cut at 20 Hz" for a 24 dB excess
-  below 31 Hz on the kick. It should cut higher, or advise a shelf.
+- ~~Vocal EQ fits on raw mics against produced vocals: opposing moves (−12 dB low shelf near 1 kHz plus +6 dB bells)
+  and a recurring −12 dB bell at 3–4 kHz.~~ Regularised fit, M078 (below).
+- ~~Low cut for a large sub excess: the corner rule (0.6 × the band edge) gives "low cut at 20 Hz" for a 24 dB excess
+  below 31 Hz on the kick.~~ Corner from the excess, M078 (below).
 - Unnamed channels 28 and 29 classify as `bass_di` (likely keys); every VOX channel classifies as `lead_vocal`.
   The FOH lead/backing split is inverted for a three-voice blend.
 - The drive metric is not calibrated on real material; drive advice is now limited to guitar and bass.
@@ -207,3 +206,53 @@ Directions, checked against the material (fixtures/README.md has no per-song lis
 5. mix-sources classification: keys on unnamed channels, backing vs lead from level and activity.
 6. Drive calibration on real guitars and bass.
 7. Trim advice from the whole show rather than per song.
+
+## M078: regularised EQ fit and low cut from the excess
+
+Measured on task/M078, 2026-12-21, on the same six runs, without separating again: the report is rebuilt from the
+M076 measurements (`--measurements`) and the cached reference profiles (the `--cache-dir` JSON of each reference),
+by `apps/wing-mixd/tests/fixture_setup_eq.rs` (`WINGMIX_SETUP_RUNS=<dir>` with `<run>.meas.json` +
+`<run>.profile.json`, or `<fixtures>/setup-runs`; skips without them). Before = main at d97413b on the same inputs
+(it reproduces the M076 report item for item).
+
+What changed (crates/mix-setup/src/eqfit.rs, crates/mix-engine/src/setup/channel.rs):
+
+| Where | Now | Was |
+|---|---|---|
+| EQ target | smoothed ±1/3 octave before fitting | 1/6-octave difference as is (±5 dB ripple) |
+| Bands | shelves + bells ≤ 1–3 by trust (stem/channel confidence × comparability: 1 + 2 × trust) | 3 bells + 2 shelves |
+| Cut depth | 6–12 dB by trust (6 + 6 × trust) | 12 dB |
+| Fit objective | weighted RMS + 1.0 × cancellation between opposite-sign bands + 1.0 × summed curve beyond the limits + 0.02 dB/dB of gain (boosts × 2) | weighted RMS |
+| Shelf corners | low ≤ 500 Hz, high ≥ 1.5 kHz | low ≤ 2 kHz, high ≥ 500 Hz |
+| Bell Q | 0.5–3 | 0.5–4 |
+| Low-cut corner | the highest corner (24 dB/oct, or the strip's slope) taking off ≤ excess − 3 dB (≤ 1 dB where there is no excess) from half an octave below it up, in the role's range: kick 30–60, bass 25–50, toms 40–100, snare 50–120, vocals 80–200, else 20–250 Hz | 0.6 × the reference's corner, 20–250 Hz |
+
+Vocal channels (33, VOX 1–3) and kick; "opposing" = two EQ items cancelling > 2 dB somewhere
+(`eqfit::opposing_overlap_db`).
+
+| Run | Items | EQ items | Vocal EQ items | Opposing shelf + bell (any pair) | Bells ≤ −10 dB at 2–5 kHz | Deepest vocal band | Vocal low cut | Kick low cut |
+|---|---|---|---|---|---|---|---|---|
+| I Know That I Know | 75 → 49 | 47 → 21 | 19 → 8 | 10 (10) → 0 (0) | 4 → 1 | −12.0 → −12.0 dB | 84 → 113–127 Hz | 20 → 32 Hz |
+| Show me Your Face | 40 → 34 | 13 → 7 | 13 → 7 | 5 (8) → 0 (0) | 0 → 0 | −12.0 → −10.8 dB | 189 → 200 Hz | — |
+| Holy Forever | 75 → 48 | 46 → 19 | 18 → 9 | 5 (12) → 0 (0) | 1 → 1 | −12.0 → −11.9 dB | 150 → 151–200 Hz | 24 → 40 Hz |
+| FOH I Know | 77 → 51 | 45 → 19 | 19 → 8 | 6 (10) → 0 (0) | 3 → 1 | −12.0 → −11.1 dB | 84 → 113–127 Hz | — (same kick) |
+| FOH Show | 29 → 19 | 14 → 4 | 14 → 4 | 4 (7) → 0 (0) | 1 → 0 | −12.0 → −9.7 dB | — | — |
+| FOH Holy | 62 → 38 | 42 → 18 | 14 → 6 | 4 (7) → 0 (0) | 1 → 0 | −12.0 → −7.8 dB | 75 → 101 Hz | — (same kick) |
+
+- Kick: "24 dB more low end below 31 Hz: low cut at 20 Hz" → 32 Hz (I Know: your kick's band power peaks at
+  31 Hz where the record's sub layer starts at 35 Hz, so the cut stops just under it); Holy 24 → 40 Hz (excess up to
+  44 Hz, the record's kick from 50 Hz). The kick EQ went from 2–4 items (+6 dB bells next to +6 dB shelves, −12 dB
+  bells) to 1–2.
+- The 3–4 kHz cut that every vocal got is left on the channels whose difference really is there: channel 33
+  (−13 to −22 dB at 2–4.5 kHz against every reference, likely not a singer's mic) and FOH I Know VOX 1 (the FOH
+  engineer's own presence cut, −12 dB at 3.2 kHz in the FOH stem). VOX 1–3 against the records now get −4 to −8 dB
+  there, or nothing.
+- Remaining vocal moves are cuts in the low mids (low shelf −10/−11 dB at 500 Hz, bells at 330–560 Hz) and, against
+  thin references, a +2.5…+6 dB high shelf at 1.5–2.4 kHz: a tilt, low shelf and high shelf on opposite sides,
+  not overlapping. The produced, separated reference vocal is thin; the fit matches long-term spectra, not taste.
+- Vocal low cuts move up (84 → 113–127 Hz, 150 → 151–200 Hz): the excess starts at 110–140 Hz against records whose
+  vocal stems have nothing below 140–315 Hz; the 200 Hz cap holds Show and Holy. Snare low cut 84–94 → 113–120 Hz
+  (cap 120) for 13–16 dB more below 140–157 Hz.
+- Synthetic sim test `mis_set_vocal_strip_is_flagged_with_the_right_direction`: the vocal low cut is now 160 Hz
+  (was 250 Hz against the reference scene's 100 Hz); the compressor's comp_score stays saturated at 1 after one
+  step, so the test checks level spread and LRA moving towards the reference instead.

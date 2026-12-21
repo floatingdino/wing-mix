@@ -18,6 +18,12 @@
 //!    log-frequency / dB / log-Q with step halving). Joint refinement after every step let early bands grow
 //!    broad and lock in a poor decomposition. The greedy pass runs twice (best-candidate-first and
 //!    shelves-first) and the lower error (+0.03 dB per band) wins.
+//!
+//! Regularisation (M078, off by default; the setup report turns it on): the target is smoothed (±`smooth_oct`),
+//! shelves + peaks are capped together (`max_bands`), and the minimised error carries penalties for bands that
+//! cancel each other (a −12 dB shelf under a +6 dB bell), for the summed curve beyond the cut / boost limits
+//! (stacked same-sign bands) and for gain (boosts counted more: cut before boost). Errors are reported against
+//! the raw target.
 
 use crate::util::Biquad;
 
@@ -41,6 +47,27 @@ pub struct EqFitOptions {
     pub q_max: f32,
     /// Stop once the weighted RMS error is below this.
     pub target_rms_db: f32,
+    /// Most shelves + peaks together (the low cut not counted).
+    pub max_bands: usize,
+    /// Highest low-shelf / lowest high-shelf corner (Hz). A low shelf at 1.5 kHz or a high shelf at 500 Hz is a
+    /// tilt of the whole spectrum that the other bands then have to fight (M078).
+    pub low_shelf_max_hz: f32,
+    pub high_shelf_min_hz: f32,
+    /// Regularisation (M078; 0 = the plain least-squares fit). Added to the weighted RMS error (dB) the fit
+    /// minimises:
+    /// - `opposition_weight` × the weighted RMS over frequency of the cancellation between bands of opposite sign
+    ///   (Σ over pairs of min(|a(f)|, |b(f)|)): a −12 dB shelf under a +6 dB bell costs about 6 dB × weight;
+    /// - `gain_weight` × Σ |band gain| (dB), boosts counted `boost_weight` times ("prefer cuts").
+    pub opposition_weight: f32,
+    /// `overshoot_weight` × the weighted RMS of the summed curve beyond the cut / boost limits: bands of one sign
+    /// stacked on one place (a −10 dB shelf under a −10 dB bell, a +6 dB bell on a +6 dB shelf) get round the
+    /// per-band limits.
+    pub overshoot_weight: f32,
+    pub gain_weight: f32,
+    pub boost_weight: f32,
+    /// Smooth the target over ± this many octaves (weighted) before fitting (0 = off): a 1/6-octave difference
+    /// of two real spectra carries ±5 dB of harmonic and separation-artefact ripple that bells would chase.
+    pub smooth_oct: f32,
 }
 
 impl EqFitOptions {
@@ -66,6 +93,14 @@ impl Default for EqFitOptions {
             q_min: 0.4,
             q_max: 10.0,
             target_rms_db: 0.3,
+            max_bands: usize::MAX,
+            low_shelf_max_hz: 2000.0,
+            high_shelf_min_hz: 500.0,
+            opposition_weight: 0.0,
+            overshoot_weight: 0.0,
+            gain_weight: 0.0,
+            boost_weight: 1.0,
+            smooth_oct: 0.0,
         }
     }
 }
@@ -135,11 +170,11 @@ impl Band {
                 slope,
             },
             Band::LowShelf { .. } => Band::LowShelf {
-                freq: f.min(2000.0),
+                freq: f.min(o.low_shelf_max_hz),
                 gain_db: g(p[1]),
             },
             Band::HighShelf { .. } => Band::HighShelf {
-                freq: f.max(500.0),
+                freq: f.max(o.high_shelf_min_hz),
                 gain_db: g(p[1]),
             },
             Band::Peak { .. } => Band::Peak {
@@ -186,6 +221,42 @@ impl EqFit {
     }
 }
 
+/// Weighted RMS (dB) of `t` about its weighted-point median: how much EQ difference a curve holds before any
+/// band is fitted (the fit's `initial_rms_db`).
+pub fn spread_db(t: &[f32], w: &[f32]) -> f32 {
+    let d: Vec<f32> = t
+        .iter()
+        .zip(w)
+        .filter(|(_, w)| **w > 0.0)
+        .map(|(t, _)| *t)
+        .collect();
+    let m = crate::util::median(&d);
+    let ws: f32 = w.iter().filter(|w| **w > 0.0).sum::<f32>().max(1e-9);
+    let se: f32 = t
+        .iter()
+        .zip(w)
+        .filter(|(_, w)| **w > 0.0)
+        .map(|(t, w)| w * (t - m) * (t - m))
+        .sum();
+    (se / ws).sqrt()
+}
+
+/// How much two bands cancel each other (dB): the largest `min(|a(f)|, |b(f)|)` over 20 Hz–20 kHz where they have
+/// opposite signs. A low shelf −12 dB at 1 kHz under a +6 dB bell at 1 kHz cancels ~6 dB: an EQ fighting itself
+/// (M078: raw vocal mics against produced vocals). 0 for bands of the same sign or that do not overlap.
+pub fn opposing_overlap_db(a: &Band, b: &Band, fs: f32) -> f32 {
+    let mut m = 0.0f32;
+    let mut f = 20.0f32;
+    while f <= 20_000.0 {
+        let (x, y) = (a.mag_db(fs, f), b.mag_db(fs, f));
+        if x * y < 0.0 {
+            m = m.max(x.abs().min(y.abs()));
+        }
+        f *= 2f32.powf(1.0 / 12.0);
+    }
+    m
+}
+
 struct Problem<'a> {
     f: &'a [f32],
     t: &'a [f32],
@@ -222,8 +293,65 @@ impl Problem<'_> {
         (gain, (se / ws).sqrt(), mx)
     }
 
+    /// The minimised objective: weighted RMS error plus the regularisation terms (see [`EqFitOptions`]).
     fn err(&self, bands: &[Band]) -> f32 {
-        self.eval(bands).1
+        let e = self.eval(bands).1;
+        let o = self.o;
+        let mut pen = 0.0;
+        if o.gain_weight > 0.0 {
+            pen += o.gain_weight
+                * bands
+                    .iter()
+                    .map(|b| {
+                        let g = b.gain();
+                        if g > 0.0 {
+                            g * o.boost_weight
+                        } else {
+                            -g
+                        }
+                    })
+                    .sum::<f32>();
+        }
+        if o.opposition_weight > 0.0 && bands.len() > 1 {
+            let mags: Vec<Vec<f32>> = bands
+                .iter()
+                .map(|b| self.f.iter().map(|&f| b.mag_db(o.fs, f)).collect())
+                .collect();
+            let (mut se, mut ws) = (0.0f32, 0.0f32);
+            for (k, &w) in self.w.iter().enumerate() {
+                if w <= 0.0 {
+                    continue;
+                }
+                let mut c = 0.0;
+                for i in 0..mags.len() {
+                    for j in i + 1..mags.len() {
+                        let (a, b) = (mags[i][k], mags[j][k]);
+                        if a * b < 0.0 {
+                            c += a.abs().min(b.abs());
+                        }
+                    }
+                }
+                se += w * c * c;
+                ws += w;
+            }
+            pen += o.opposition_weight * (se / ws.max(1e-9)).sqrt();
+        }
+        if o.overshoot_weight > 0.0 && bands.len() > 1 {
+            let r = self.resp(bands);
+            let boost = o
+                .max_boost_db
+                .map_or(o.max_gain_db, |b| b.min(o.max_gain_db));
+            let (mut se, mut ws) = (0.0f32, 0.0f32);
+            for (v, &w) in r.iter().zip(&self.w) {
+                if w > 0.0 {
+                    let x = (v - boost).max(-o.max_gain_db - v).max(0.0);
+                    se += w * x * x;
+                    ws += w;
+                }
+            }
+            pen += o.overshoot_weight * (se / ws.max(1e-9)).sqrt();
+        }
+        e + pen
     }
 
     fn residual(&self, bands: &[Band]) -> Vec<f32> {
@@ -290,17 +418,24 @@ pub fn fit(freqs: &[f32], target_db: &[f32], weights: Option<&[f32]>, o: &EqFitO
     let w = weights
         .map(|w| w.to_vec())
         .unwrap_or_else(|| vec![1.0; freqs.len()]);
-    let pb = Problem {
+    let smoothed = smooth(freqs, target_db, &w, o.smooth_oct);
+    let raw = Problem {
         f: freqs,
         t: target_db,
+        w: w.clone(),
+        o,
+    };
+    let pb = Problem {
+        f: freqs,
+        t: &smoothed,
         w,
         o,
     };
     let mut bands: Vec<Band> = Vec::new();
-    let initial = pb.err(&bands);
+    let initial = raw.eval(&bands).1;
     let valid: Vec<usize> = (0..freqs.len()).filter(|&i| pb.w[i] > 0.0).collect();
     if valid.len() < 4 {
-        let (g, e, m) = pb.eval(&bands);
+        let (g, e, m) = raw.eval(&bands);
         return EqFit {
             gain_db: g,
             bands,
@@ -351,7 +486,7 @@ pub fn fit(freqs: &[f32], target_db: &[f32], weights: Option<&[f32]>, o: &EqFitO
     let score = |v: &[Band]| pb.err(v) + 0.03 * v.len() as f32;
 
     let bands = if score(&b) < score(&a) { b } else { a };
-    let (g, e, m) = pb.eval(&bands);
+    let (g, e, m) = raw.eval(&bands);
     EqFit {
         gain_db: g,
         bands,
@@ -378,6 +513,14 @@ fn greedy(pb: &Problem<'_>, mut bands: Vec<Band>, shelves_first: bool) -> Vec<Ba
             .filter(|b| matches!(b, Band::Peak { .. }))
             .count();
         let mut cands: Vec<Band> = Vec::new();
+        if bands
+            .iter()
+            .filter(|b| !matches!(b, Band::LowCut { .. }))
+            .count()
+            >= o.max_bands
+        {
+            break;
+        }
         if o.allow_shelves && !has_ls {
             cands.push(best_shelf(pb, &bands, &r, false));
         }
@@ -480,12 +623,37 @@ fn merge_stacked(pb: &Problem<'_>, bands: &mut Vec<Band>) {
     }
 }
 
+/// `t` smoothed over ± `oct` octaves (weights `w`; points with weight 0 keep their value and do not contribute).
+fn smooth(f: &[f32], t: &[f32], w: &[f32], oct: f32) -> Vec<f32> {
+    if oct <= 0.0 {
+        return t.to_vec();
+    }
+    (0..t.len())
+        .map(|i| {
+            if w[i] <= 0.0 {
+                return t[i];
+            }
+            let (mut a, mut ws) = (0.0, 0.0);
+            for j in 0..t.len() {
+                let d = (f[j] / f[i]).log2().abs();
+                if w[j] > 0.0 && d <= oct {
+                    // triangular window: the centre counts most
+                    let k = w[j] * (1.0 - d / (oct * 1.5));
+                    a += k * t[j];
+                    ws += k;
+                }
+            }
+            a / ws
+        })
+        .collect()
+}
+
 fn best_shelf(pb: &Problem<'_>, bands: &[Band], r: &[f32], high: bool) -> Band {
     let mut best: Option<(f32, Band)> = None;
     let (mut f, end) = if high {
-        (1000.0f32, 16000.0)
+        (pb.o.high_shelf_min_hz.max(1000.0), 16000.0)
     } else {
-        (40.0f32, 800.0)
+        (40.0f32, pb.o.low_shelf_max_hz.min(800.0))
     };
     while f <= end {
         // Gain: weighted mean residual beyond the corner minus the mean of the rest.
@@ -722,6 +890,225 @@ mod tests {
                 .count();
             assert!(near <= 1, "{fc} Hz: {:?}", r.bands);
         }
+    }
+
+    /// The options the setup report fits vocals and instruments with (M078).
+    fn regularised() -> EqFitOptions {
+        EqFitOptions {
+            max_peaks: 3,
+            min_gain_db: 1.5,
+            max_gain_db: 12.0,
+            max_boost_db: Some(6.0),
+            q_min: 0.5,
+            q_max: 3.0,
+            target_rms_db: 0.75,
+            max_bands: 3,
+            low_shelf_max_hz: 500.0,
+            high_shelf_min_hz: 1500.0,
+            opposition_weight: 1.0,
+            overshoot_weight: 1.0,
+            gain_weight: 0.02,
+            boost_weight: 2.0,
+            smooth_oct: 1.0 / 3.0,
+            ..EqFitOptions::default()
+        }
+    }
+
+    fn curve(f: &[f32], bands: &[Band]) -> Vec<f32> {
+        f.iter()
+            .map(|&x| bands.iter().map(|b| b.mag_db(48000.0, x)).sum())
+            .collect()
+    }
+
+    fn worst_opposition(r: &EqFit) -> f32 {
+        let mut m = 0.0f32;
+        for i in 0..r.bands.len() {
+            for j in i + 1..r.bands.len() {
+                m = m.max(opposing_overlap_db(&r.bands[i], &r.bands[j], r.fs));
+            }
+        }
+        m
+    }
+
+    /// M078 (raw vocal mics against produced vocals): a −12 dB low shelf near 1 kHz under a +6 dB bell at 1 kHz is
+    /// what the plain fit returns for such a curve; the regularised fit describes it without bands that cancel.
+    #[test]
+    fn no_opposing_shelf_and_bell() {
+        let f = grid();
+        let t = curve(
+            &f,
+            &[
+                Band::LowShelf {
+                    freq: 1000.0,
+                    gain_db: -12.0,
+                },
+                Band::Peak {
+                    freq: 1000.0,
+                    gain_db: 6.0,
+                    q: 1.0,
+                },
+                Band::Peak {
+                    freq: 3500.0,
+                    gain_db: -8.0,
+                    q: 1.5,
+                },
+            ],
+        );
+        let plain = EqFitOptions {
+            max_peaks: 3,
+            max_gain_db: 12.0,
+            max_boost_db: Some(6.0),
+            ..EqFitOptions::default()
+        };
+        let p = fit(&f, &t, None, &plain);
+        assert!(worst_opposition(&p) > 3.0, "plain fit: {:?}", p.bands);
+        let r = fit(&f, &t, None, &regularised());
+        assert!(worst_opposition(&r) <= 2.0, "{:?}", r.bands);
+        assert!(r.bands.len() <= 3, "{:?}", r.bands);
+        // still a useful description of the curve
+        assert!(r.rms_error_db < 0.6 * r.initial_rms_db, "{r:?}");
+    }
+
+    /// M078: the band budget caps shelves + peaks together.
+    #[test]
+    fn band_budget_caps_the_count() {
+        let f = grid();
+        let t = curve(
+            &f,
+            &[
+                Band::LowShelf {
+                    freq: 150.0,
+                    gain_db: -6.0,
+                },
+                Band::Peak {
+                    freq: 500.0,
+                    gain_db: -8.0,
+                    q: 1.5,
+                },
+                Band::Peak {
+                    freq: 3000.0,
+                    gain_db: -6.0,
+                    q: 1.5,
+                },
+                Band::HighShelf {
+                    freq: 8000.0,
+                    gain_db: -5.0,
+                },
+            ],
+        );
+        for n in 1..=3 {
+            let r = fit(
+                &f,
+                &t,
+                None,
+                &EqFitOptions {
+                    max_bands: n,
+                    ..regularised()
+                },
+            );
+            assert!(r.bands.len() <= n, "{n}: {:?}", r.bands);
+            assert!(!r.bands.is_empty());
+        }
+    }
+
+    /// M078: "the reference has 8 dB more above the middle of the range" is a high-shelf boost or a low-shelf cut
+    /// (the level made up by the broadband gain), equally good fits; the regularised fit cuts, the plain one
+    /// boosts.
+    #[test]
+    fn prefers_a_cut_to_an_equivalent_boost() {
+        let f = grid();
+        // the grid's log-centre: half the points either side
+        let mid = (f[0] * f[f.len() - 1]).sqrt();
+        let t = curve(
+            &f,
+            &[Band::HighShelf {
+                freq: mid,
+                gain_db: 8.0,
+            }],
+        );
+        let wide = |o: EqFitOptions| EqFitOptions {
+            high_shelf_min_hz: 400.0,
+            low_shelf_max_hz: 1000.0,
+            max_boost_db: None,
+            ..o
+        };
+        let sums = |r: &EqFit| {
+            (
+                r.bands.iter().map(|b| b.gain().max(0.0)).sum::<f32>(),
+                r.bands.iter().map(|b| (-b.gain()).max(0.0)).sum::<f32>(),
+            )
+        };
+        let r = fit(&f, &t, None, &wide(regularised()));
+        let (boost, cut) = sums(&r);
+        assert!(cut > 4.0 && boost < 1.0, "{:?}", r.bands);
+        let p = fit(
+            &f,
+            &t,
+            None,
+            &wide(EqFitOptions {
+                gain_weight: 0.0,
+                boost_weight: 1.0,
+                ..regularised()
+            }),
+        );
+        let (boost, _) = sums(&p);
+        assert!(boost > 4.0, "{:?}", p.bands);
+    }
+
+    /// M078: two cuts of one sign stacked on one place (a −10 dB shelf under a −10 dB bell) get round the cut
+    /// limit; the summed curve stays within it.
+    #[test]
+    fn stacked_bands_stay_within_the_limit() {
+        let f = grid();
+        let t = curve(
+            &f,
+            &[Band::LowShelf {
+                freq: 600.0,
+                gain_db: -22.0,
+            }],
+        );
+        let o = EqFitOptions {
+            max_gain_db: 10.0,
+            ..regularised()
+        };
+        let deepest = |r: &EqFit| {
+            f.iter()
+                .map(|&x| r.curve_db(x) - r.gain_db)
+                .fold(f32::MAX, f32::min)
+        };
+        let p = fit(
+            &f,
+            &t,
+            None,
+            &EqFitOptions {
+                overshoot_weight: 0.0,
+                ..o.clone()
+            },
+        );
+        assert!(deepest(&p) < -13.0, "{}: {:?}", deepest(&p), p.bands);
+        let r = fit(&f, &t, None, &o);
+        assert!(deepest(&r) > -11.0, "{}: {:?}", deepest(&r), r.bands);
+    }
+
+    /// M078: ±5 dB of 1/6-octave ripple (harmonics, separation artefacts) on a flat difference is not EQ.
+    #[test]
+    fn ripple_is_smoothed_away() {
+        let f = grid();
+        let t: Vec<f32> = (0..f.len())
+            .map(|i| if i % 2 == 0 { 5.0 } else { -5.0 })
+            .collect();
+        let p = fit(
+            &f,
+            &t,
+            None,
+            &EqFitOptions {
+                smooth_oct: 0.0,
+                ..regularised()
+            },
+        );
+        assert!(!p.bands.is_empty());
+        let r = fit(&f, &t, None, &regularised());
+        assert!(r.bands.is_empty(), "{:?}", r.bands);
     }
 
     #[test]
