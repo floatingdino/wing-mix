@@ -546,6 +546,7 @@ fn chan(
         role_confidence: None,
         role_overridden: false,
         role_notes: Vec::new(),
+        descriptor: None,
     }
 }
 

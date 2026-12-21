@@ -276,18 +276,12 @@ impl Daemon {
         let role = setup::parse_role(role)?;
         let key = self.setup_key();
         let previous = self.setup.roles.set(&key, &id, role);
-        let same_measure = |a: &str, b: &str| {
-            use mix_setup::Instrument as I;
-            let (a, b) = (I::from_role(a), I::from_role(b));
-            let vocal = |i: I| matches!(i, I::LeadVocal | I::BackingVocal);
-            a == b || (vocal(a) && vocal(b))
-        };
         let mut applies = "next_compute";
         if let Some(pos) = self.setup.captures.iter().position(|c| c.strip == id) {
             let c = &self.setup.captures[pos];
             let old = c.source.clone().unwrap_or_else(|| c.name.clone());
             match role {
-                Some(r) if same_measure(&old, r.id()) => {
+                Some(r) if setup::measures_same(&old, r.id()) => {
                     let c = &mut self.setup.captures[pos];
                     c.source = Some(r.id().to_string());
                     c.role_confidence = Some(1.0);

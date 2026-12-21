@@ -237,6 +237,100 @@ pub fn resolve_vocal_roles(strips: &[StripInput], cls: &mut [Classification]) ->
     scores
 }
 
+/// Lead vs backing over a whole show (M081; [`crate::Identifier::classify_shows`]). Per song the split hangs on a
+/// few percent of sung share (M079: I Know That I Know's lead call turned unclear when the excerpt moved by 4 s),
+/// while the singers are the same all night: every strip's pitch cues are pooled over the songs
+/// ([`PitchStats::pool`], window-weighted) and the split is decided once, on the strips that are a lead/backing vocal
+/// in the song where they are loudest. Each song's lead/backing strips then take the show's verdict (with a note);
+/// strips that are a vocal part in some song only keep that song's own split. `cls[s]` are song `s`'s
+/// classifications ([`crate::Identifier::classify_show`]). Returns the show's scores (indices into the pooled
+/// strips, in order of first appearance).
+pub fn resolve_show_vocal_roles(
+    ident: &crate::Identifier,
+    songs: &[Vec<StripInput>],
+    cls: &mut [Vec<Classification>],
+) -> Vec<VocalScore> {
+    let key = |s: &StripInput| {
+        s.id.as_ref()
+            .map_or_else(|| format!("name:{}", s.name), |id| id.to_string())
+    };
+    // occurrences per strip, in order of first appearance
+    let mut keys: Vec<String> = Vec::new();
+    let mut occ: Vec<Vec<(usize, usize)>> = Vec::new();
+    for (si, strips) in songs.iter().enumerate() {
+        for (i, s) in strips.iter().enumerate() {
+            let k = key(s);
+            match keys.iter().position(|x| *x == k) {
+                Some(p) => occ[p].push((si, i)),
+                None => {
+                    keys.push(k);
+                    occ.push(vec![(si, i)]);
+                }
+            }
+        }
+    }
+    let pitch = |si: usize, i: usize| songs[si][i].descriptor.as_ref()?.pitch.as_ref();
+    let mut pooled: Vec<StripInput> = Vec::new();
+    let mut pooled_cls: Vec<Classification> = Vec::new();
+    for o in &occ {
+        // the loudest occurrence stands for the strip's descriptor and labels
+        let &(rs, ri) = o
+            .iter()
+            .max_by(|a, b| {
+                let l = |x: &(usize, usize)| pitch(x.0, x.1).map_or(f32::MIN, |p| p.level_p90_dbfs);
+                l(a).total_cmp(&l(b))
+            })
+            .unwrap_or(&o[0]);
+        let mut s = songs[rs][ri].clone();
+        let all: Vec<&PitchStats> = o.iter().filter_map(|&(si, i)| pitch(si, i)).collect();
+        if let (Some(d), Some(p)) = (s.descriptor.as_mut(), PitchStats::pool(&all)) {
+            d.pitch = Some(p);
+        }
+        pooled.push(s);
+        pooled_cls.push(cls[rs][ri].clone());
+    }
+    // decide afresh: the per-song split's evidence and notes go; a vocal part starts again from the per-channel
+    // verdict (lead/backing as the classifier saw it before any split)
+    for (c, s) in pooled_cls.iter_mut().zip(&pooled) {
+        c.notes.clear();
+        for k in &mut c.ranked {
+            k.evidence
+                .retain(|e| !matches!(e, Evidence::VocalSplit { .. }));
+        }
+        if !c.overridden && c.best().is_some_and(|b| is_vocal_part(b.source)) {
+            let fresh = ident.classify(s);
+            if fresh.best().is_some_and(|b| is_vocal_part(b.source)) {
+                *c = fresh;
+            }
+        }
+    }
+    let scores = resolve_vocal_roles(&pooled, &mut pooled_cls);
+    if scores.is_empty() {
+        return scores;
+    }
+    let n = songs.len();
+    for (p, o) in occ.iter().enumerate() {
+        if !scores.iter().any(|v| v.index == p) {
+            continue;
+        }
+        for &(si, i) in o {
+            if !cls[si][i].best().is_some_and(|b| is_vocal_part(b.source)) || cls[si][i].overridden
+            {
+                continue;
+            }
+            let mut c = pooled_cls[p].clone();
+            c.id = cls[si][i].id.clone();
+            c.notes = c
+                .notes
+                .iter()
+                .map(|x| format!("over the whole show ({n} songs): {x}"))
+                .collect();
+            cls[si][i] = c;
+        }
+    }
+    scores
+}
+
 fn label(strips: &[StripInput], i: usize) -> String {
     let s = &strips[i];
     if !s.name.trim().is_empty() {
@@ -371,5 +465,75 @@ mod tests {
         let names = vec![StripInput::named("VOX 1"), StripInput::named("VOX 2")];
         let cls = id.classify_show(&names);
         assert!(cls.iter().all(|c| c.notes.is_empty()));
+    }
+
+    #[test]
+    fn the_split_is_decided_over_the_whole_show() {
+        // song 1 alone is borderline (margin 0.17 < 0.2: unclear), song 2 is clear; pooled over the show VOX 2
+        // leads by a third: lead in both songs, at a confident level, with a note saying so
+        let s1 = vec![
+            vocal("VOX 1", 1, 0.50, -30.0),
+            vocal("VOX 2", 2, 0.60, -30.0),
+        ];
+        let s2 = vec![
+            vocal("VOX 1", 1, 0.30, -30.0),
+            vocal("VOX 2", 2, 0.60, -30.0),
+        ];
+        let id = Identifier::default();
+        assert!(roles(&id.classify_show(&s1))
+            .iter()
+            .all(|r| r.1 < ROLE_CONFIDENT));
+        let cls = id.classify_shows(&[s1, s2]);
+        for song in &cls {
+            let r = roles(song);
+            assert_eq!(r[1].0, SourceType::LeadVocal, "{r:?}");
+            assert_eq!(r[0].0, SourceType::BackingVocal, "{r:?}");
+            assert!(r.iter().all(|x| x.1 >= ROLE_CONFIDENT), "{r:?}");
+            assert!(
+                song[1].notes[0].starts_with("over the whole show (2 songs): lead vocal"),
+                "{:?}",
+                song[1].notes
+            );
+            assert_eq!(song[1].notes.len(), 1);
+        }
+        // a song whose own call disagrees with the show takes the show's
+        let s1 = vec![
+            vocal("VOX 1", 1, 0.30, -30.0),
+            vocal("VOX 2", 2, 0.70, -30.0),
+        ];
+        let s2 = vec![
+            vocal("VOX 1", 1, 0.70, -30.0),
+            vocal("VOX 2", 2, 0.30, -30.0),
+        ];
+        let s3 = vec![
+            vocal("VOX 1", 1, 0.20, -30.0),
+            vocal("VOX 2", 2, 0.80, -30.0),
+        ];
+        assert_eq!(roles(&id.classify_show(&s2))[0].0, SourceType::LeadVocal);
+        let cls = id.classify_shows(&[s1, s2, s3]);
+        for song in &cls {
+            assert_eq!(roles(song)[1].0, SourceType::LeadVocal);
+        }
+        // one song: the same as classify_show
+        let s = vec![
+            vocal("VOX 1", 1, 0.36, -39.6),
+            vocal("VOX 2", 2, 0.54, -31.3),
+        ];
+        assert_eq!(
+            id.classify_shows(std::slice::from_ref(&s))[0],
+            id.classify_show(&s)
+        );
+    }
+
+    #[test]
+    fn pooled_cues_are_window_weighted() {
+        let a = vocal("A", 1, 0.2, -30.0).descriptor.unwrap().pitch.unwrap();
+        let mut b = vocal("A", 1, 0.8, -20.0).descriptor.unwrap().pitch.unwrap();
+        b.windows = 1200;
+        let p = PitchStats::pool(&[&a, &b]).unwrap();
+        assert_eq!(p.windows, 1600);
+        assert!((p.sung_fraction - 0.65).abs() < 1e-5, "{p:?}");
+        assert!((p.level_p90_dbfs + 22.5).abs() < 1e-4, "{p:?}");
+        assert!(PitchStats::pool(&[]).is_none());
     }
 }

@@ -119,6 +119,10 @@ pub struct ChannelCapture {
     /// Why the role was chosen across the show (lead/backing split), shown with the channel's advice.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub role_notes: Vec<String>,
+    /// The mix-sources descriptor the role was classified from (incl. pitch cues), kept so the roles can be decided
+    /// again over a whole show (M081: lead vs backing over every song). `None`: not kept (no audio, old captures).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub descriptor: Option<mix_sources::Descriptor>,
 }
 
 impl ChannelCapture {

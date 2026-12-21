@@ -280,6 +280,19 @@ impl<'kb> Identifier<'kb> {
         cls
     }
 
+    /// Classify the strips of several songs of one show (M081): each song as [`Self::classify_show`], then lead vs
+    /// backing decided once over the whole show ([`crate::ensemble::resolve_show_vocal_roles`]: every song's pitch
+    /// cues pooled per strip), so a channel does not flip between lead and backing from song to song. Strips are
+    /// matched across songs by id, else by name.
+    pub fn classify_shows(&self, songs: &[Vec<StripInput>]) -> Vec<Vec<Classification>> {
+        let mut cls: Vec<Vec<Classification>> =
+            songs.iter().map(|s| self.classify_show(s)).collect();
+        if songs.len() > 1 {
+            crate::ensemble::resolve_show_vocal_roles(self, songs, &mut cls);
+        }
+        cls
+    }
+
     fn label_best(&self, s: &StripInput) -> Option<SourceType> {
         let acc = self.labels(s);
         acc.into_iter()
