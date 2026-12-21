@@ -18,6 +18,8 @@ use crate::plan::StripSettings;
 
 /// Sample rate of the analytic EQ curves.
 const FS: f32 = 48_000.0;
+/// Largest EQ boost advised (dB): cut before boost.
+const MAX_BOOST_DB: f32 = 6.0;
 
 /// Geometric mean of two confidences × the match factor.
 fn conf(a: f32, b: f32, factor: f32) -> f32 {
@@ -41,6 +43,14 @@ pub(super) fn advise(
     };
     let mut wants = Vec::new();
     trim(ctx, c, &set, &mut adv);
+    if idle(c) {
+        adv.notes.push(format!(
+            "barely any signal (peaks {:.0} dBFS at the input): idle during the capture, only bleed; not compared \
+             with the reference",
+            c.summary.gain.peak_dbfs
+        ));
+        return (adv, wants);
+    }
     let Some(t) = reference else {
         return (adv, wants);
     };
@@ -67,7 +77,7 @@ pub(super) fn advise(
         }
     }
     if allowed.drive && inst.has_drive() {
-        drive(c, stem, factor, &mut adv);
+        drive(c, &role, stem, factor, &mut adv);
     }
     // a compressor change reshapes the long-term spectrum (heavy compression lifts quiet notes and the body):
     // EQ items are judged with today's dynamics, so they count for less until it has been applied
@@ -79,7 +89,17 @@ pub(super) fn advise(
             );
         }
     }
-    if allowed.space {
+    // kick and bass are kept dry live (a reverb on them clouds the low end), and a "tail" measured on a kick or
+    // bass stem is mostly the instrument's own sustain / sub (M076: a 1.2 s "reverb" on a reference kick stem)
+    if allowed.space
+        && matches!(
+            Instrument::from_role(&role),
+            Instrument::Kick | Instrument::Bass
+        )
+    {
+        adv.notes
+            .push("kick and bass are kept dry: reverb/delay not compared".into());
+    } else if allowed.space {
         wants.push(Want {
             strip: c.strip.clone(),
             name: c.name.clone(),
@@ -106,6 +126,15 @@ fn level_offset_db(c: &ChannelCapture, set: &StripSettings) -> f32 {
 
 // ---------------------------------------------------------------------------------------------- gain staging
 
+/// An input capture peaking below this is a source that did not play (only bleed: M076, the drum mics through a
+/// song without drums peaked at -43..-56 dBFS against -10..-20 when played), or one so far down that its gain
+/// needs checking by hand. Its spectrum, tuning and dynamics are the bleed's: nothing is compared.
+const IDLE_PEAK_DBFS: f32 = -40.0;
+
+fn idle(c: &ChannelCapture) -> bool {
+    c.tap == CaptureTap::Input && c.summary.gain.peak_dbfs < IDLE_PEAK_DBFS
+}
+
 fn trim(ctx: &Ctx<'_>, c: &ChannelCapture, set: &StripSettings, adv: &mut ChannelAdvice) {
     let g = &c.summary.gain;
     let s = ctx.s();
@@ -113,6 +142,27 @@ fn trim(ctx: &Ctx<'_>, c: &ChannelCapture, set: &StripSettings, adv: &mut Channe
         CaptureTap::Input => {
             let rec = g.recommended_trim_db;
             if rec.abs() <= th::TRIM_DB * s || !rec.is_finite() {
+                return;
+            }
+            if idle(c) {
+                adv.items.push(AdviceItem {
+                    id: item_id(&c.strip, "trim"),
+                    kind: AdviceKind::Trim,
+                    strip: c.strip.clone(),
+                    title: format!(
+                        "{}: barely any signal (peaks {:.1} dBFS): idle during the capture, or the gain is far too \
+                         low ({:+.0} dB to the preamp target): check it while it plays",
+                        c.name, g.peak_dbfs, rec
+                    ),
+                    detail: "a source that did not play only shows bleed; trim it from a capture where it plays"
+                        .into(),
+                    evidence: vec![Evidence::num("peak", None, Some(g.peak_dbfs as f64), "dBFS")],
+                    confidence: (g.confidence * 0.3).clamp(0.0, 1.0),
+                    actuation: Actuation::Advisory {
+                        reason: "no usable signal in the capture".into(),
+                    },
+                    section: None,
+                });
                 return;
             }
             let dir = if rec > 0.0 { "up" } else { "down" };
@@ -215,13 +265,28 @@ fn drum(ctx: &Ctx<'_>, c: &ChannelCapture, stem: &StemSetup, factor: f32, adv: &
         "ref {:.0} Hz ({}), yours {:.0} Hz ({})",
         r.fundamental_hz, r.note, y.fundamental_hz, y.note
     ));
-    if st.abs() > lim && st.is_finite() {
+    let tom_far = toms && st.abs() > th::MAX_RETUNE_ST;
+    if tom_far {
+        // the toms stem holds every tom (its median pitch): a rack tom an octave above it is not out of tune
+        adv.notes.push(format!(
+            "the reference toms stem (median {:.0} Hz) mixes every tom; this tom ({:.0} Hz) is too far from it \
+             to compare its tuning",
+            r.fundamental_hz, y.fundamental_hz
+        ));
+    }
+    if st.abs() > lim && st.is_finite() && !tom_far {
         let dir = if st < 0.0 { "down" } else { "up" };
-        adv.items.push(AdviceItem {
-            id: item_id(&c.strip, "drum.tuning"),
-            kind: AdviceKind::DrumTuning,
-            strip: c.strip.clone(),
-            title: format!(
+        // beyond a few semitones a head cannot get there (slack or choked): a different drum, or a layered /
+        // sampled reference; say so rather than "tune down 10 semitones", and trust it less (M076)
+        let far = st.abs() > th::MAX_RETUNE_ST;
+        let title = if far {
+            format!(
+                "{}: ref fundamental {:.0} Hz ({}), yours {:.0} Hz ({}): {:.0} semitones apart, too far to retune; \
+                 a different drum or a layered reference: shape around {:.0} Hz with EQ",
+                c.name, r.fundamental_hz, r.note, y.fundamental_hz, y.note, st.abs(), r.fundamental_hz
+            )
+        } else {
+            format!(
                 "{}: ref fundamental {:.0} Hz ({}), yours {:.0} Hz ({}): tune {dir} ~{:.0} semitone{} or support {:.0} Hz with EQ",
                 c.name,
                 r.fundamental_hz,
@@ -231,7 +296,13 @@ fn drum(ctx: &Ctx<'_>, c: &ChannelCapture, stem: &StemSetup, factor: f32, adv: &
                 st.abs(),
                 if st.abs().round() == 1.0 { "" } else { "s" },
                 r.fundamental_hz
-            ),
+            )
+        };
+        adv.items.push(AdviceItem {
+            id: item_id(&c.strip, "drum.tuning"),
+            kind: AdviceKind::DrumTuning,
+            strip: c.strip.clone(),
+            title,
             detail: if toms {
                 "the reference toms stem mixes every tom: compared with its median pitch; keep your toms' \
                  intervals and move the set"
@@ -245,7 +316,7 @@ fn drum(ctx: &Ctx<'_>, c: &ChannelCapture, stem: &StemSetup, factor: f32, adv: &
                 ev_pitch.clone(),
                 Evidence::num("interval", Some(0.0), Some(-st as f64), "semitones"),
             ],
-            confidence: cf,
+            confidence: if far { cf * 0.5 } else { cf },
             actuation: Actuation::Advisory {
                 reason: "drum tuning is done on the instrument".into(),
             },
@@ -550,6 +621,8 @@ fn tone(
         allow_shelves: true,
         min_gain_db: 1.5 * s,
         max_gain_db: 12.0,
+        // cut before boost, inside the fit (M076): the other bands must not lean on a boost that gets capped
+        max_boost_db: Some(MAX_BOOST_DB),
         q_min: 0.5,
         q_max: 4.0,
         target_rms_db: 0.75 * s,
@@ -558,6 +631,18 @@ fn tone(
     if fit.initial_rms_db < th::EQ_RMS_DB * s {
         return;
     }
+    // M076 (real multitrack vs separated stems): differences of 15-25 dB RMS (tom mics full of cymbals against a
+    // toms stem) are different content, not an EQ; above ~6 dB the match is increasingly about bleed and
+    // separation artefacts, so the EQ items count for less
+    if fit.initial_rms_db > th::EQ_MAX_RMS_DB {
+        adv.notes.push(format!(
+            "spectrum {:.0} dB RMS from the reference stem: too different to match with EQ (bleed in the channel, \
+             another source or a separation artefact)",
+            fit.initial_rms_db
+        ));
+        return;
+    }
+    let cf = cf * (th::EQ_TRUST_RMS_DB / fit.initial_rms_db).clamp(0.25, 1.0);
     let mut used: Vec<BandSlot> = Vec::new();
     let mut ids: Vec<String> = Vec::new();
     let mut bands: Vec<Band> = fit
@@ -574,8 +659,8 @@ fn tone(
             aspect.push('+');
         }
         ids.push(aspect.clone());
-        // cut before boost: boosts are capped at +6 dB
-        let g_app = g.min(6.0);
+        // cut before boost: the fit kept boosts at or under +6 dB
+        let g_app = g.min(MAX_BOOST_DB);
         let shape = match b {
             Band::LowShelf { .. } => "low shelf",
             Band::HighShelf { .. } => "high shelf",
@@ -587,7 +672,7 @@ fn tone(
             shape,
             g_app,
             hz(f),
-            if g > g_app {
+            if g >= MAX_BOOST_DB - 0.05 {
                 " (boost capped: cut elsewhere first)"
             } else {
                 ""
@@ -1104,16 +1189,25 @@ fn class_rank(c: &str) -> i32 {
     }
 }
 
-fn drive(c: &ChannelCapture, stem: &StemSetup, factor: f32, adv: &mut ChannelAdvice) {
+fn drive(c: &ChannelCapture, role: &str, stem: &StemSetup, factor: f32, adv: &mut ChannelAdvice) {
     let (Some(r), Some(y)) = (&stem.summary.drive, &c.summary.drive) else {
         return;
     };
+    // M076 (real multitrack): the drive score is calibrated on driven plucks; raw vocal mics and a clean bass DI
+    // read "high gain" (0.67-0.75). Advise only where an amp/pedal sets the drive: guitars and bass amps, and a
+    // DI only towards more drive (a DI has no amp gain to lower).
+    let inst = Instrument::from_role(role);
+    if !matches!(inst, Instrument::ElectricGuitar | Instrument::Bass) {
+        return;
+    }
     let (rr, yr) = (class_rank(&r.class), class_rank(&y.class));
     if rr < 0 || yr < 0 || rr == yr || (r.score - y.score).abs() < th::DRIVE_SCORE {
         return;
     }
     let more = rr > yr;
-    let role = c.source.as_deref().unwrap_or("");
+    if !more && role == "bass_di" {
+        return;
+    }
     let how = match (more, role) {
         (true, "bass_di") => "use the amp/drive channel (or a drive pedal) instead of the clean DI",
         (true, "lead_vocal" | "backing_vocal") => {

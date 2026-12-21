@@ -3,9 +3,10 @@
 //! Per hit ([`crate::onsets`]):
 //! - **Fundamental**: Hann-windowed, zero-padded (2^16) power spectrum of the body (peak + 40 ms .. + 340 ms,
 //!   past the pitch glide); the lowest spectral peak within 12 dB of the strongest peak in the instrument's
-//!   range (and 6 dB above the range's median, so wire/bleed noise is not taken for a mode), parabolically
-//!   interpolated. Membrane overtones (1.59, 2.14 × f0) are weaker and higher, so the lowest strong peak is
-//!   the (0,1) mode the drum is tuned by.
+//!   range (and 6 dB above the range's median, so wire/bleed noise is not taken for a mode, and 3 dB above its
+//!   own flanks within an octave, so ripple on a broad body hump is not either), parabolically interpolated.
+//!   Membrane overtones (1.59, 2.14 × f0) are weaker and higher, so the lowest strong peak is the (0,1) mode the
+//!   drum is tuned by.
 //! - **Attack pitch / glide**: interpolated zero crossings of the hit band-passed around the settled pitch over
 //!   its first ~2.5 periods after the peak; glide = cents from the settled pitch.
 //! - **Dominant resonance and ring**: strongest peak in the wider resonance range (snare: up to 1.2 kHz, the
@@ -112,12 +113,37 @@ fn lowest_strong_peak(
             && db[i] > db[i + 1]
             && db[i] >= mx - rel_db
             && db[i] - med >= min_prom_db
+            && local_prominence(&db, i) >= LOCAL_PROM_DB
         {
             let (fi, _) = parabolic(&db, i);
             return Some((fi * df, db[i] - med));
         }
     }
     None
+}
+
+/// A fundamental candidate must rise this far (dB) above the deeper of its two flanks within an octave either side
+/// ([`local_prominence`]). Fine ripple on a broad body hump (real kicks with a pitch glide or sub enhancement) is
+/// ~1 dB; a drum mode stands several dB clear (M076).
+const LOCAL_PROM_DB: f32 = 3.0;
+
+/// Topographic prominence of the local max `i` within one octave either side: its height above the higher of the
+/// two saddles (the lowest point on each side before the spectrum rises above it, or the window edge).
+fn local_prominence(db: &[f32], i: usize) -> f32 {
+    let (lo, hi) = ((i / 2).max(1), (i * 2).min(db.len() - 1));
+    let saddle = |it: &mut dyn Iterator<Item = usize>| {
+        let mut m = db[i];
+        for j in it {
+            if db[j] > db[i] {
+                break;
+            }
+            m = m.min(db[j]);
+        }
+        m
+    };
+    let left = saddle(&mut (lo..i).rev());
+    let right = saddle(&mut (i + 1..=hi));
+    db[i] - left.max(right)
 }
 
 /// Strongest peak in `[lo, hi]` (Hz).
@@ -430,6 +456,38 @@ mod tests {
             r.level_sd_db,
             r.pitch_sd_cents
         );
+    }
+
+    /// A produced kick (M076, real reference stems): a broad body hump (flat from ~33 to ~56 Hz, centre ~46 Hz) with
+    /// fine ripple from the zero-padded FFT. The old "lowest local max within 12 dB" rule took a ripple at the low
+    /// edge of the search range (35 Hz); a peak must stand out from its own neighbourhood.
+    #[test]
+    fn broad_kick_hump_is_not_read_at_the_range_edge() {
+        let df = 48_000.0 / NFFT as f32;
+        let p: Vec<f32> = (0..NFFT / 2 + 1)
+            .map(|i| {
+                let f = (i as f32 * df).max(1.0);
+                let oct = (f / 46.0).log2();
+                // flat-topped hump: -2.5 dB at 33 Hz and 64 Hz, -12 dB/oct beyond
+                let body =
+                    -2.5 * (oct / 0.48).powi(4).min(1.0) - 12.0 * (oct.abs() - 0.48).max(0.0);
+                let ripple = 0.4 * (2.0 * std::f32::consts::PI * f / 2.9).sin();
+                10f32.powf((body + ripple) / 10.0)
+            })
+            .collect();
+        let (lo, hi, _) = ranges(Instrument::Kick);
+        let (f, _) = lowest_strong_peak(&p, df, lo, hi, 12.0, 6.0).expect("a peak");
+        assert!((f - 46.0).abs() < 6.0, "picked {f} Hz");
+        // a clean drum mode is still found below a stronger overtone
+        let q: Vec<f32> = (0..NFFT / 2 + 1)
+            .map(|i| {
+                let f = i as f32 * df;
+                let mode = |c: f32, g: f32| g / (1.0 + ((f - c) / 1.5).powi(2));
+                mode(98.0, 0.5) + mode(156.0, 1.0) + 1e-6
+            })
+            .collect();
+        let (f, _) = lowest_strong_peak(&q, df, 60.0, 350.0, 12.0, 6.0).expect("a peak");
+        assert!((f - 98.0).abs() < 1.0, "picked {f} Hz");
     }
 
     #[test]

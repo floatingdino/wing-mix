@@ -309,6 +309,10 @@ fn stem_kind(name: &str) -> Option<(StemKind, bool)> {
 const CLEAN_BLEED_DB: f32 = -20.0;
 const PRESENT_DB: f32 = -30.0;
 const ABSENT_DB: f32 = -50.0;
+/// [`stem_quality_frames`]: a (window, band) cell of a stem counts as leakage when its siblings are at least this
+/// much louder there (M076). Separator leakage sits 15-30 dB under its source; a genuine part that is merely
+/// quieter than a sibling (backing under lead vocals, toms under kick and snare) sits within a few dB of it.
+const LEAK_MARGIN_DB: f64 = 10.0;
 
 /// Long-term ERB band powers of a stem relative to the mix loudness (linear).
 fn band_power(p: &StemProfile) -> Vec<f64> {
@@ -318,7 +322,23 @@ fn band_power(p: &StemProfile) -> Vec<f64> {
         .collect()
 }
 
-/// Bleed / confidence of `stem` given its siblings (see [`StemQuality`]).
+/// Presence of a stem from its level relative to the mix: the loud windows (p90) count, so a part that plays only
+/// now and then (toms, crashes, backing vocals in the choruses) is present.
+fn presence(stem: &StemProfile) -> f32 {
+    ((stem.level_rel_mix_db.p90 - ABSENT_DB) / (PRESENT_DB - ABSENT_DB)).clamp(0.0, 1.0)
+}
+
+fn quality_of(bleed_db: f32, present: f32) -> StemQuality {
+    let clean = (bleed_db / CLEAN_BLEED_DB).clamp(0.0, 1.0);
+    StemQuality {
+        bleed_db,
+        confidence: clean * present,
+    }
+}
+
+/// Bleed / confidence of `stem` given its siblings from long-term spectra only (see [`StemQuality`]). Coarse: a
+/// quieter sibling sharing its bands (toms under kick and snare) reads as all bleed; [`stem_quality_frames`] is
+/// what the provider uses.
 pub fn stem_quality(stem: &StemProfile, siblings: &[&StemProfile]) -> StemQuality {
     let own = band_power(stem);
     let others: Vec<Vec<f64>> = siblings.iter().map(|s| band_power(s)).collect();
@@ -334,36 +354,71 @@ pub fn stem_quality(stem: &StemProfile, siblings: &[&StemProfile]) -> StemQualit
     } else {
         LEVEL_FLOOR_DB
     };
-    let clean = (bleed_db / CLEAN_BLEED_DB).clamp(0.0, 1.0);
-    let present =
-        ((stem.level_rel_mix_db.p50 - ABSENT_DB) / (PRESENT_DB - ABSENT_DB)).clamp(0.0, 1.0);
-    StemQuality {
-        bleed_db,
-        confidence: clean * present,
+    quality_of(bleed_db, presence(stem))
+}
+
+/// Per analysis window (the mix's gated ShortTerm windows), the stem's ERB band powers (linear, absolute).
+pub type BandFrames = Vec<[f64; N_ERB]>;
+
+/// Time-resolved bleed (M076): the share of the stem's energy in (window, ERB band) cells where its siblings
+/// together are [`LEAK_MARGIN_DB`] louder, i.e. where the stem holds only a faint copy of them. Judging per window
+/// keeps parts that play now and then (toms, backing vocals) from reading as bleed because a sibling is louder on
+/// average. `frames` of the stem and of every sibling must cover the same windows.
+pub fn stem_quality_frames(
+    stem: &StemProfile,
+    frames: &BandFrames,
+    siblings: &[&BandFrames],
+) -> StemQuality {
+    let margin = 10f64.powf(LEAK_MARGIN_DB / 10.0);
+    let (mut total, mut leak) = (0.0f64, 0.0f64);
+    for (w, own) in frames.iter().enumerate() {
+        for (b, &p) in own.iter().enumerate() {
+            let others: f64 = siblings.iter().filter_map(|s| s.get(w)).map(|f| f[b]).sum();
+            total += p;
+            if others > p * margin {
+                leak += p;
+            }
+        }
     }
+    let bleed_db = if total > 0.0 && leak > 0.0 {
+        ((10.0 * (leak / total).log10()) as f32).max(LEVEL_FLOOR_DB)
+    } else {
+        LEVEL_FLOOR_DB
+    };
+    quality_of(bleed_db, presence(stem))
 }
 
 /// Fills `quality` for every coarse and fine stem: coarse stems against the other coarse stems, fine stems against
-/// their siblings under the same parent.
-pub fn fill_quality(t: &mut StemTargets) {
+/// their siblings under the same parent. With `frames` (per-window band powers of every stem) the time-resolved
+/// [`stem_quality_frames`] is used, else the long-term [`stem_quality`].
+pub fn fill_quality(t: &mut StemTargets, frames: Option<&BTreeMap<StemKind, BandFrames>>) {
     let mut q = BTreeMap::new();
+    let mut one = |k: StemKind, p: &StemProfile, sib: Vec<(StemKind, &StemProfile)>| {
+        let tf = frames.and_then(|f| {
+            let own = f.get(&k)?;
+            let s: Option<Vec<&BandFrames>> = sib.iter().map(|(o, _)| f.get(o)).collect();
+            Some(stem_quality_frames(p, own, &s?))
+        });
+        let ps: Vec<&StemProfile> = sib.iter().map(|(_, p)| *p).collect();
+        q.insert(k, tf.unwrap_or_else(|| stem_quality(p, &ps)));
+    };
     for (k, p) in &t.stems {
-        let sib: Vec<&StemProfile> = t
+        let sib = t
             .stems
             .iter()
             .filter(|(o, _)| *o != k)
-            .map(|(_, p)| p)
+            .map(|(o, p)| (*o, p))
             .collect();
-        q.insert(*k, stem_quality(p, &sib));
+        one(*k, p, sib);
     }
     for (k, p) in &t.fine {
-        let sib: Vec<&StemProfile> = t
+        let sib = t
             .fine
             .iter()
             .filter(|(o, _)| *o != k && o.parent() == k.parent())
-            .map(|(_, p)| p)
+            .map(|(o, p)| (*o, p))
             .collect();
-        q.insert(*k, stem_quality(p, &sib));
+        one(*k, p, sib);
     }
     t.quality = q;
 }
@@ -390,14 +445,15 @@ fn load_stem(path: &Path, like: &DecodedAudio) -> Result<DecodedAudio, StemsErro
     Ok(d)
 }
 
-/// Per-stem statistics over the mix's gated windows in `range`.
-pub fn stem_profile(
-    mix: &OfflineAnalysis,
-    stem: &OfflineAnalysis,
+/// The stem's analysis windows paired with the mix's gated windows in `range` (what [`stem_profile`] and
+/// [`band_frames`] summarise).
+fn paired<'a>(
+    mix: &'a OfflineAnalysis,
+    stem: &'a OfflineAnalysis,
     range: Option<(f64, f64)>,
-) -> Option<StemProfile> {
+) -> Vec<(&'a mix_core::Features, &'a mix_core::Features)> {
     let (s, e) = range.unwrap_or((0.0, mix.duration_s + 1.0));
-    let pairs: Vec<_> = ProfileBuilder::new(mix)
+    ProfileBuilder::new(mix)
         .windows(s, e)
         .into_iter()
         .filter_map(|m| {
@@ -410,7 +466,39 @@ pub fn stem_profile(
                 .filter(|g| (g.t_end_s - m.t_end_s).abs() < 1e-6)?;
             Some((m, g))
         })
-        .collect();
+        .collect()
+}
+
+/// The stem's absolute ERB band powers per mix window (for [`stem_quality_frames`]).
+pub fn band_frames(
+    mix: &OfflineAnalysis,
+    stem: &OfflineAnalysis,
+    range: Option<(f64, f64)>,
+) -> BandFrames {
+    paired(mix, stem, range)
+        .into_iter()
+        .map(|(_, g)| {
+            let level = f64::from(g.loudness.short_term_lufs.max(DB_FLOOR));
+            std::array::from_fn(|b| {
+                let rel = g
+                    .spectrum
+                    .erb_mid_rel_db
+                    .get(b)
+                    .copied()
+                    .unwrap_or(DB_FLOOR);
+                10f64.powf((f64::from(rel) + level) / 10.0)
+            })
+        })
+        .collect()
+}
+
+/// Per-stem statistics over the mix's gated windows in `range`.
+pub fn stem_profile(
+    mix: &OfflineAnalysis,
+    stem: &OfflineAnalysis,
+    range: Option<(f64, f64)>,
+) -> Option<StemProfile> {
+    let pairs = paired(mix, stem, range);
     if pairs.is_empty() {
         return None;
     }
@@ -458,6 +546,7 @@ impl StemTargetProvider for StemSeparator {
         let mut stems = BTreeMap::new();
         let mut fine = BTreeMap::new();
         let mut setup = BTreeMap::new();
+        let mut frames = BTreeMap::new();
         // M074: one tempo for every stem's delay note values (the mix has the clearest beat)
         let tempo = if self.cfg.setup {
             let ch: Vec<Vec<f32>> = (0..input.audio.channels.max(1))
@@ -500,6 +589,7 @@ impl StemTargetProvider for StemSeparator {
                 );
             }
             if let Some(p) = stem_profile(input.analysis, &a, range) {
+                frames.insert(kind, band_frames(input.analysis, &a, range));
                 if is_fine {
                     fine.insert(kind, p);
                 } else {
@@ -538,7 +628,7 @@ impl StemTargetProvider for StemSeparator {
         };
         targets.masking = stem_masking(&targets);
         if !targets.fine.is_empty() || self.cfg.depth == StemDepth::Fine {
-            fill_quality(&mut targets);
+            fill_quality(&mut targets, Some(&frames));
         }
         // only stems that made it into the targets; confidences scaled by their bleed
         let keep: Vec<StemKind> = targets
@@ -550,5 +640,60 @@ impl StemTargetProvider for StemSeparator {
         targets.setup.retain(|k, _| keep.contains(k));
         crate::setup::apply_bleed(&mut targets.setup, &targets.quality);
         Ok(Some(targets))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stem profile with a flat long-term spectrum at `level` (dB rel. mix) and `p90` loud windows.
+    fn profile(level: f32, p90: f32) -> StemProfile {
+        StemProfile {
+            level_rel_mix_db: Stat {
+                p10: level - 10.0,
+                p50: level,
+                p90,
+            },
+            erb_rel_db: vec![Stat::constant(-16.0); N_ERB],
+            crest_db: [Stat::constant(12.0); N_BROAD],
+            width_db: Stat::constant(DB_FLOOR),
+            onset_rate_hz: Stat::constant(2.0),
+        }
+    }
+
+    /// M076 (real stems): toms that play in 2 windows of 10, under a kick that is louder on average, were read as
+    /// all bleed (confidence 0) from the long-term spectra; per window they own their fills. A stem that is only a
+    /// faint copy of its sibling everywhere still reads as bleed.
+    #[test]
+    fn sparse_quieter_part_is_not_bleed_but_a_faint_copy_is() {
+        let kick: BandFrames = (0..10).map(|_| [1.0; N_ERB]).collect();
+        let toms: BandFrames = (0..10)
+            .map(|w| {
+                if w == 3 || w == 7 {
+                    [2.0; N_ERB]
+                } else {
+                    [0.005; N_ERB]
+                }
+            })
+            .collect();
+        let copy: BandFrames = kick.iter().map(|f| f.map(|p| p * 0.01)).collect();
+        let (tp, kp) = (profile(-18.0, -10.0), profile(-8.0, -6.0));
+        // the long-term view: kick louder in every band → all bleed
+        assert!(stem_quality(&tp, &[&kp]).confidence < 0.05);
+        let q = stem_quality_frames(&tp, &toms, &[&kick]);
+        assert!(q.bleed_db < -15.0 && q.confidence > 0.7, "{q:?}");
+        let c = stem_quality_frames(&tp, &copy, &[&kick]);
+        assert!(c.bleed_db > -1.0 && c.confidence < 0.05, "{c:?}");
+        // a part within a few dB of its sibling (backing under lead vocals) is not leakage
+        let backing: BandFrames = kick.iter().map(|f| f.map(|p| p * 0.5)).collect();
+        assert!(stem_quality_frames(&tp, &backing, &[&kick]).confidence > 0.9);
+    }
+
+    /// Presence uses the loud windows: a crash stem that is quiet at the median but clear when it plays is present.
+    #[test]
+    fn presence_from_loud_windows() {
+        assert!(presence(&profile(-39.0, -23.0)) > 0.99);
+        assert!(presence(&profile(-60.0, -55.0)) == 0.0);
     }
 }

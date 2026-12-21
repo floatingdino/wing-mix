@@ -11,7 +11,7 @@ use mix_knowledge::KnowledgeBase;
 use wing_mixd::setup;
 
 pub const USAGE: &str = "usage: setup-report <reference.wav|profile.json> --multitrack <dir|file.wav> \
-[--scene <file.snap|factory|reference|degraded>] [--format md|json] [--state-dir DIR] [--cache-dir DIR] [--scrutiny 0.5..1.5] [--out FILE]";
+[--scene <file.snap|factory|reference|degraded>] [--format md|json] [--state-dir DIR] [--cache-dir DIR] [--scrutiny 0.5..1.5] [--out FILE] [--measurements FILE]";
 
 fn flag(args: &[String], name: &str) -> Option<String> {
     args.iter()
@@ -104,7 +104,7 @@ pub fn run(args: &[String]) -> i32 {
         |p| eprint!("\rmeasuring channels: {:.0}%", p * 100.0),
     );
     eprintln!();
-    let (_, mut computed) = match res {
+    let (captures, mut computed) = match res {
         Ok(r) => r,
         Err(e) => {
             eprintln!("error: {e}");
@@ -112,6 +112,15 @@ pub fn run(args: &[String]) -> i32 {
         }
     };
     computed.reference = Some(label.clone());
+    if let Some(m) = flag(args, "--measurements") {
+        // Every measured channel's summary (role, gain, tone, dynamics, drum tuning, drive, space): the raw numbers
+        // behind the report, for evaluation (M076).
+        let v = serde_json::to_string_pretty(&captures).unwrap_or_default();
+        if let Err(e) = std::fs::write(&m, v) {
+            eprintln!("error: {m}: {e}");
+            return 1;
+        }
+    }
     let text = if format == "json" {
         let v = setup::report_json(&computed, &Default::default());
         serde_json::to_string_pretty(&v).unwrap_or_default()
