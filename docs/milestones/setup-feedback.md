@@ -51,6 +51,56 @@ Wall time per pass (from the cache's meta.json) and peak resident memory of the 
 - The report after separation (cached stems, 23 channels, three runs in parallel): 32–136 s, CLI peak RSS
   1.2–3.2 GB. Before M076 the CLI cloned the multitrack: 3.5 GB for I Know That I Know.
 
+## M080: cascade speed (karaoke and drums passes)
+
+Measured on task/M080, 2026-12-21, same machine and fixtures (`fixtures/mixes/*.m4a` as 44.1 kHz float WAV), sidecar
+run directly (`python -m wingmix_stems`, request `model: fine`), `/usr/bin/time -l` for wall time and peak RSS. The
+machine was busy with other builds during the runs (load average 5–65), so absolute times are inflated and noisy
+(the unchanged root pass took 66–78 s on I Know in two runs, 103–142 s on Show); the M076 table above (1.03–1.14×)
+was measured under a different load, so the before column here is a fresh baseline of the old settings.
+
+Settings changed (`tools/stems/wingmix_stems/cascades.json`, per-pass `params`, applied by `separator_backend.py`):
+karaoke pass `overlap` 4 → 2 and `precision: fp16` (native float16 inference); drums pass (MDX23C) `overlap` 4 → 2.
+Root pass unchanged (already overlap 2; overlap 1 changed every stem by −11…−27 dB SNR vs the baseline, native fp16
+saved 20 % but cost +0.7 GB RSS). Progress weights now follow the measured pass shares (0.50 / 0.12 / 0.38).
+
+| Run | Audio (s) | Before (s) | After (s) | × realtime before → after | | Peak RSS before → after (GB) |
+|---|---|---|---|---|---|
+| I Know That I Know | 319 | 225 (66 / 27 / 132) | 168 (78 / 18 / 72) | 0.70 → 0.53 | 4.60 → 4.57 |
+| Show me Your Face | 497 | 427 (103 / 51 / 273) | 288 (141 / 33 / 114) | 0.86 → 0.58 | 5.96 → 5.97 |
+| Holy Forever | 644 | 644 (174 / 76 / 393) | 372 (174 / 47 / 150) | 1.00 → 0.58 | 7.56 → 7.61 |
+
+Peak memory is set by the root pass (unchanged); it is the kernel's maximum RSS here, a little above the 1 s samples of M076. The karaoke pass alone: 2.4–2.6× faster (Holy 393 → 150 s). Isolated
+timing on a 90 s excerpt of the vocal stem (alternating runs): baseline 41–43 s; overlap 2 24 s (30 s under heavier
+load); overlap 2 + fp16 22–24 s; adding a 10 s segment (`segment_size` 1001) gains another 10 %, but it moved Show's
+quiet backing stem (p50 −34.2 → −30.4 dB), so it is not used.
+
+Lead / backing level and bleed (the same short-term-window and "siblings ≥ 10 dB louder" definitions as above, computed
+by a numpy proxy on 2.9 s windows, so they differ from the Rust numbers by ~1–3 dB but compare like with like):
+
+| Run | | Lead p50 / p90 | Backing p50 / p90 | Lead bleed | Backing bleed |
+|---|---|---|---|---|
+| I Know That I Know | before | −8.1 / −6.2 | −13.0 / −10.4 | −30.1 | −15.1 |
+| | after | −8.1 / −6.2 | −13.1 / −10.4 | −30.1 | −15.1 |
+| Show me Your Face | before | −5.6 / −1.6 | −34.2 / −17.7 | −40.8 | −5.2 |
+| | after | −5.6 / −1.7 | −34.3 / −17.9 | −39.8 | −4.7 |
+| Holy Forever | before | −8.3 / −3.7 | −15.1 / −7.0 | −29.8 | −10.6 |
+| | after | −8.3 / −3.7 | −15.1 / −7.0 | −29.9 | −10.6 |
+
+Levels agree within 0.2 dB, bleed within 1 dB. The stems themselves differ from the old split by an SNR of 32–37 dB
+(lead) and 32–34 dB (backing) on I Know and Holy, 31 / 14 dB on Show (its backing is absent most of the time, p50 −34 dB
+under the mix). The fp16 change alone is −66 dB. Drum stems versus the old split: kick 27–39 dB, snare 29–31, toms 27–35,
+hi-hat 16–20, cymbals 16–27 dB (overlap 2 against 4 changes the quiet, noisy stems most); drum bleed (kick / snare /
+toms / hi-hat / cymbals, dB) is unchanged to within 0.3: I Know −17.0 / −23.3 / −20.3 / −9.0 / −6.0 (before −17.0 /
+−23.6 / −20.3 / −9.1 / −6.0), Show −18.2 / −25.6 / −24.3 / −10.6 / −21.4 (−18.1 / −25.6 / −24.6 / −10.8 / −21.6),
+Holy −12.0 / −27.3 / −26.2 / −7.6 / −8.1 (−12.0 / −27.3 / −26.9 / −7.4 / −8.2). The Rust setup report was not re-run.
+
+Tried and dropped: running the karaoke pass only on vocal-active regions. The root vocal stem is active (above
+−60 dB under its loud level) for 93–97 % of each record, so it would skip ≤ 7 %; not worth the extra code. Segment size
+only changes the chunk count (time ∝ overlap × length), so overlap is the lever.
+
+The cascade spec is part of the stem cache key: existing cached fine stems are recomputed once.
+
 ## Drum fundamentals
 
 Your kit, the same drums in every song (multitrack channels, whole sections, after the M076 fixes):
@@ -194,12 +244,12 @@ Directions, checked against the material (fixtures/README.md has no per-song lis
 - The drive metric is not calibrated on real material; drive advice is now limited to guitar and bass.
 - Trims vary ~10 dB between songs (per-song level, not gain staging); trims should come from the whole show.
 - Snare ring in the records varies 0.42–0.87 s; damping advice per song will flip-flop.
-- Cascade slower than realtime for full songs (1.03–1.14×; 0.88× only for the 80 s excerpt): the karaoke pass
-  dominates.
+- Cascade was slower than realtime for full songs in M076 (1.03–1.14×); M080 brought it to 0.53–0.58× (see
+  "M080: cascade speed"). Peak RSS (root pass, ~7.5 GB for 10:44) is unchanged.
 
 ## Proposed follow-ups
 
-1. Karaoke pass speed-up: overlap 2 / a smaller segment, measured against the lead/backing split above.
+1. Root-pass memory: the BS-Roformer-SW pass sets the peak RSS (1.5 GB + 7.4 MB per second of audio); chunked overlap-add buffers.
 2. ~~Per-tom matching: cluster the toms stem's hits by pitch and match each tom channel to a cluster.~~ Done in M082.
 3. Regularised EQ fit for vocals (penalise opposing shelves, cap band count by comparability).
 4. Low cut from the excess's slope, not only its band edge.

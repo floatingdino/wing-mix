@@ -139,7 +139,8 @@ shipped with the app); the installer downloads them on the user's machine only a
 
 ## 8. Open / to measure (needs the approved download)
 
-Measured in M076 (docs/milestones/setup-feedback.md): wall time, peak memory and per-pass times on three songs.
+Measured in M076 (docs/milestones/setup-feedback.md): wall time, peak memory and per-pass times on three songs; M080 tuned
+the karaoke and drums passes (per-pass `params` in cascades.json: overlap 2, fp16 on the karaoke pass), 0.53–0.58× realtime.
 
 - Wall time of the `fine` cascade on a 4-min song on an M1 (MPS and CPU); target < 10 min. Estimate from vendor
   figures: BS-Roformer-SW is the heavy pass (~2–4 min on MPS); MDX23C and the karaoke pass run on one stem each.

@@ -1,5 +1,5 @@
 {
-  "_comment": "Fine stem cascades (M072). Single source of truth for the sidecar (executes a cascade), install.sh (--profile fine: package pin + every weight URL/size for --dry-run) and mix-stems (embedded at build time; the spec is part of the stem cache key). Pass `outputs` map a model stem name to a tree path ('parent/child'); several model stems mapped to one path are summed. `group` builds a coarse stem as the sum of children (so a 6-stem root still yields the 4-stem coarse view). A pass whose `input` is a coarse stem runs after the root; if it fails, that coarse stem is kept and the failure is reported. See docs/research/stems-fine.md.",
+  "_comment": "Fine stem cascades (M072). Single source of truth for the sidecar (executes a cascade), install.sh (--profile fine: package pin + every weight URL/size for --dry-run) and mix-stems (embedded at build time; the spec is part of the stem cache key). Pass `outputs` map a model stem name to a tree path ('parent/child'); several model stems mapped to one path are summed. `group` builds a coarse stem as the sum of children (so a 6-stem root still yields the 4-stem coarse view). A pass may carry `params` (M080: `overlap` = prediction windows per chunk, `segment_size` = model frames per chunk, `batch_size`, `precision` = autocast|fp16) overriding the model's own inference settings; they are part of the cache key. A pass whose `input` is a coarse stem runs after the root; if it fails, that coarse stem is kept and the failure is reported. See docs/research/stems-fine.md.",
   "fine": {
     "description": "BS-Roformer-SW 6-stem root (regrouped to vocals/drums/bass/other), MDX23C DrumSep on drums, BS-Roformer karaoke (lead/backing) on vocals",
     "backend": "audio-separator",
@@ -10,7 +10,7 @@
         "id": "root",
         "input": "mix",
         "model": "BS-Roformer-SW.ckpt",
-        "weight": 0.55,
+        "weight": 0.5,
         "outputs": {
           "vocals": "vocals",
           "drums": "drums",
@@ -25,7 +25,8 @@
         "id": "drums",
         "input": "drums",
         "model": "MDX23C-DrumSep-aufr33-jarredou.ckpt",
-        "weight": 0.3,
+        "weight": 0.12,
+        "params": {"overlap": 2},
         "outputs": {
           "kick": "drums/kick",
           "snare": "drums/snare",
@@ -39,7 +40,8 @@
         "id": "vocals",
         "input": "vocals",
         "model": "bs_roformer_karaoke_frazer_becruily.ckpt",
-        "weight": 0.15,
+        "weight": 0.38,
+        "params": {"overlap": 2, "precision": "fp16"},
         "outputs": {"vocals": "vocals/lead", "instrumental": "vocals/backing"}
       }
     ],
@@ -85,6 +87,7 @@
         "input": "drums",
         "model": "MDX23C-DrumSep-aufr33-jarredou.ckpt",
         "weight": 0.25,
+        "params": {"overlap": 2},
         "outputs": {
           "kick": "drums/kick",
           "snare": "drums/snare",
@@ -99,6 +102,7 @@
         "input": "vocals",
         "model": "bs_roformer_karaoke_frazer_becruily.ckpt",
         "weight": 0.15,
+        "params": {"overlap": 2, "precision": "fp16"},
         "outputs": {"vocals": "vocals/lead", "instrumental": "vocals/backing"}
       }
     ],

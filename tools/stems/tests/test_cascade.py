@@ -11,7 +11,7 @@ import shutil
 import tempfile
 import unittest
 
-from wingmix_stems import PROTOCOL, cascade, wavio
+from wingmix_stems import PROTOCOL, cascade, separator_backend, wavio
 from wingmix_stems.protocol import serve
 
 SR = 16000
@@ -144,6 +144,24 @@ class CascadeTest(unittest.TestCase):
                 self.assertTrue(f["url"].startswith("https://") and f["bytes"] > 0, f)
             ids = [p["id"] for p in spec["passes"]]
             self.assertEqual(len(ids), len(set(ids)))
+
+
+class PassParamsTest(unittest.TestCase):
+    def test_defaults_leave_the_model_config_alone(self):
+        m = separator_backend.mdxc_params(None)
+        self.assertEqual((m["overlap"], m["batch_size"], m["override_model_segment_size"]), (None, None, False))
+
+    def test_overrides(self):
+        m = separator_backend.mdxc_params({"overlap": 2, "segment_size": 1001, "batch_size": 4})
+        self.assertEqual((m["overlap"], m["segment_size"], m["batch_size"], m["override_model_segment_size"]),
+                         (2, 1001, 4, True))
+
+    def test_every_cascade_pass_param_is_known(self):
+        known = {"overlap", "segment_size", "batch_size", "precision"}
+        for name, spec in cascade.load_cascades().items():
+            for p in spec["passes"]:
+                self.assertLessEqual(set(p.get("params", {})), known, (name, p["id"]))
+                self.assertGreater(p.get("params", {}).get("overlap", 1), 0)
 
 
 if __name__ == "__main__":
