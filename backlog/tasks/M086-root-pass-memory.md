@@ -2,7 +2,7 @@
 id: M086
 title: Bound the fine cascade root-pass memory
 stage: S4
-status: review
+status: done
 owner: agent-M086
 depends: []
 branch: task/M086
