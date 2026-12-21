@@ -2,7 +2,7 @@
 id: M084
 title: Final end-to-end real-song check of setup feedback (show mode, fresh cascade)
 stage: S4
-status: review
+status: done
 owner: agent
 depends: [M083]
 branch: task/M084

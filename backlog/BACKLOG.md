@@ -100,3 +100,5 @@ Source of truth is each task file's header. `python3 tools/backlog.py --ready` l
 | M082 | Per-tom matching (cluster toms stem) | M078 | sonnet |
 | M083 | Low-cut ceiling + keys stem fallback | M081 | sonnet |
 | M084 | Final end-to-end setup feedback check | M083 | sonnet |
+| M085 | Warn on stale installed stem sidecar | - | sonnet |
+| M086 | Bound fine cascade root-pass memory | - | sonnet |
