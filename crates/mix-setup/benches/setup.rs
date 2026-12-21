@@ -20,6 +20,13 @@ fn bench(c: &mut Criterion) {
             drums::analyse(&kick, FS, Instrument::Kick, &hits, 1.0)
         })
     });
+    // M082: clustering 600 loud-hit pitches (the worst a toms stem of a full song gives) into toms
+    let pitches: Vec<f32> = (0..600)
+        .map(|i| [68.0, 122.0, 137.0, 181.0][i % 4] * (1.0 + 0.01 * ((i * 7) % 11) as f32 / 5.0))
+        .collect();
+    c.bench_function("cluster_toms_600_hits", |b| {
+        b.iter(|| drums::cluster_toms(black_box(&pitches)))
+    });
     let f = tone::ltas_centres();
     let truth = [
         eqfit::Band::LowShelf {

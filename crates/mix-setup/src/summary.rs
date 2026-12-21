@@ -3,7 +3,7 @@
 
 use mix_core::setup::{
     DelaySummary, DriveSummary, DrumSummary, DynamicsSummary, GainSummary, GateSummary,
-    ReverbSummary, SectionSetup, SetupSummary, ToneSummary, SETUP_SUMMARY_VERSION,
+    ReverbSummary, SectionSetup, SetupSummary, TomSummary, ToneSummary, SETUP_SUMMARY_VERSION,
 };
 
 use crate::drive::DriveClass;
@@ -120,6 +120,18 @@ impl From<&SetupReport> for SetupSummary {
                 click_db: d.click_db,
                 n_hits: d.n_hits,
                 confidence: d.confidence,
+                toms: d
+                    .toms
+                    .iter()
+                    .map(|t| TomSummary {
+                        fundamental_hz: t.fundamental_hz,
+                        note: t.note.name.clone(),
+                        n_hits: t.n_hits,
+                        spread_cents: t.spread_cents,
+                        separation: t.separation.unwrap_or(0.0),
+                        confidence: t.confidence,
+                    })
+                    .collect(),
             }),
             drive: r.drive.as_ref().map(|d| DriveSummary {
                 class: drive_class_name(d.class).into(),
@@ -236,5 +248,29 @@ mod tests {
         );
         assert_eq!(secs.len(), 1, "short section skipped");
         assert_eq!(secs[0].label, "Verse");
+    }
+
+    /// M082: a toms stem's summary carries its tom clusters (low → high); other drums carry none.
+    #[test]
+    fn toms_summary_carries_clusters() {
+        let fs = 48000.0;
+        let mut x = Vec::new();
+        for (k, (f, dur)) in [(70.0f32, 8.0f32), (125.0, 5.0)].iter().enumerate() {
+            x.extend(synth::drum_track(
+                &synth::DrumSpec::tom(*f),
+                fs,
+                *dur,
+                0.6,
+                3 + k as u64,
+            ));
+        }
+        let s = summarise(&[&x], fs, Instrument::Tom, &SetupOptions::default());
+        let d = s.drum.expect("drum");
+        assert_eq!(d.toms.len(), 2, "{:?}", d.toms);
+        assert!((d.toms[0].fundamental_hz - 70.0).abs() < 3.0);
+        assert!((d.toms[1].fundamental_hz - 125.0).abs() < 4.0);
+        let kick = synth::drum_track(&synth::DrumSpec::kick(55.0), fs, 6.0, 0.5, 1);
+        let k = summarise(&[&kick], fs, Instrument::Kick, &SetupOptions::default());
+        assert!(k.drum.expect("drum").toms.is_empty());
     }
 }

@@ -18,6 +18,10 @@
 //!   whole hit's energy (dB).
 //! - **Consistency**: standard deviation of hit levels (dB) and of fundamentals (cents).
 //!
+//! - **Toms** (M082): the toms stem mixes every tom, so its loud hits' fundamentals are clustered by pitch
+//!   ([`cluster_toms`]) into up to 4 toms; each cluster carries its pitch, spread and a confidence from how far it
+//!   stands from its neighbours.
+//!
 //! [`tom_intervals`] gives the semitone gaps between toms (high → floor).
 
 use crate::notes::{note_of, Note};
@@ -77,6 +81,214 @@ pub struct DrumReport {
     pub pitch_sd_cents: f32,
     pub hits: Vec<HitTuning>,
     pub confidence: f32,
+    /// Toms and floor toms only: the pitch clusters of the loud hits, low → high (one per tom heard; empty
+    /// for other drums or without enough pitched hits).
+    pub toms: Vec<TomCluster>,
+}
+
+/// One tom heard in a stem that mixes several ([`cluster_toms`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TomCluster {
+    /// Median fundamental of the cluster's hits.
+    pub fundamental_hz: f32,
+    pub note: Note,
+    pub n_hits: usize,
+    /// Fraction of the clustered hits.
+    pub share: f32,
+    /// Standard deviation of the hits' pitch around the cluster centre (cents).
+    pub spread_cents: f32,
+    /// Distance to the nearest neighbouring cluster in pooled standard deviations (`None`: the only cluster).
+    pub separation: Option<f32>,
+    /// 0..1: cluster separation × how many hits support it.
+    pub confidence: f32,
+}
+
+/// Most pitch clusters kept: up to 4 toms plus one more for the snare's bleed, which the setup advice drops by the
+/// snare's own pitch (a toms stem has its loudest non-tom pitch group at the snare's).
+pub const MAX_CLUSTERS: usize = 5;
+/// Groups the DP starts from before the merging.
+const OVERSPLIT: usize = 8;
+/// Adjacent toms are at least this far apart (semitones) to be separate clusters: rack toms sit 2-5 semitones apart.
+const TOM_MIN_GAP_ST: f32 = 2.0;
+/// ... and at least this many pooled standard deviations apart (a hit's pitch scatters by ~0.3-1 semitone).
+const TOM_MIN_SEPARATION: f32 = 2.0;
+/// A cluster needs this many hits and this share of them (a rarely played tom is still a tom; stray hits are not).
+const TOM_MIN_HITS: usize = 3;
+const TOM_MIN_SHARE: f32 = 0.015;
+/// Lower bound on a cluster's pitch spread (semitones): three hits that agree by chance are not a tight tom.
+const TOM_MIN_SD_ST: f32 = 0.3;
+/// A hit with fewer than [`TOM_ISOLATED_N`] hits (itself included) within this many semitones is a stray reading
+/// (a cymbal or snare bleed catching a wrong peak), not a tom.
+const TOM_ISOLATED_ST: f32 = 0.7;
+const TOM_ISOLATED_N: usize = 3;
+/// Hits fed to the clustering DP (O(k n²)); more are thinned evenly, then every hit is assigned by boundary.
+const TOM_MAX_DP: usize = 512;
+
+/// Cluster pitched hits (Hz) into up to [`MAX_CLUSTERS`] pitch groups, ordered low → high.
+///
+/// Optimal 1-D k-means (dynamic programming, [`OVERSPLIT`] groups) on the pitch in semitones, then the weakest
+/// neighbours are merged until every adjacent pair is at least [`TOM_MIN_GAP_ST`] and [`TOM_MIN_SEPARATION`]
+/// pooled standard deviations apart and every group has enough hits. Isolated readings are dropped first.
+pub fn cluster_toms(f0s: &[f32]) -> Vec<TomCluster> {
+    let mut x: Vec<f32> = f0s
+        .iter()
+        .filter(|f| f.is_finite() && **f > 0.0)
+        .map(|f| 12.0 * f.log2())
+        .collect();
+    x.sort_by(|a, b| a.total_cmp(b));
+    // isolated readings out (two pointers over the sorted values)
+    let mut keep = Vec::with_capacity(x.len());
+    let (mut lo, mut hi) = (0usize, 0usize);
+    for v in x.iter() {
+        while x[lo] < v - TOM_ISOLATED_ST {
+            lo += 1;
+        }
+        while hi < x.len() && x[hi] <= v + TOM_ISOLATED_ST {
+            hi += 1;
+        }
+        if hi - lo >= TOM_ISOLATED_N {
+            keep.push(*v);
+        }
+    }
+    let x = keep;
+    let n = x.len();
+    if n < TOM_MIN_HITS {
+        return Vec::new();
+    }
+    let min_hits = TOM_MIN_HITS.max((TOM_MIN_SHARE * n as f32).ceil() as usize);
+    // thin for the DP
+    let thin: Vec<f32> = if n > TOM_MAX_DP {
+        (0..TOM_MAX_DP)
+            .map(|i| x[i * (n - 1) / (TOM_MAX_DP - 1)])
+            .collect()
+    } else {
+        x.clone()
+    };
+    let m = thin.len();
+    let min_dp = ((min_hits * m).div_ceil(n)).max(1);
+    let k = OVERSPLIT.min(m / min_dp).max(1);
+    let mut pre = vec![0.0f64; m + 1];
+    let mut pre2 = vec![0.0f64; m + 1];
+    for (i, v) in thin.iter().enumerate() {
+        pre[i + 1] = pre[i] + *v as f64;
+        pre2[i + 1] = pre2[i] + (*v as f64) * (*v as f64);
+    }
+    let cost = |i: usize, j: usize| {
+        let c = (j - i) as f64;
+        let s = pre[j] - pre[i];
+        pre2[j] - pre2[i] - s * s / c
+    };
+    // d[c][j]: best cost of the first j values in c clusters; b: the start of the last
+    let mut d = vec![vec![f64::INFINITY; m + 1]; k + 1];
+    let mut b = vec![vec![0usize; m + 1]; k + 1];
+    d[0][0] = 0.0;
+    for c in 1..=k {
+        for j in c * min_dp..=m {
+            for i in (c - 1) * min_dp..=j - min_dp {
+                let v = d[c - 1][i] + cost(i, j);
+                if v < d[c][j] {
+                    d[c][j] = v;
+                    b[c][j] = i;
+                }
+            }
+        }
+    }
+    // boundaries between clusters (midpoints, in semitones), then assign every hit
+    let mut cuts = Vec::new();
+    let mut j = m;
+    for c in (1..=k).rev() {
+        let i = b[c][j];
+        if c > 1 {
+            cuts.push(0.5 * (thin[i - 1] + thin[i]));
+        }
+        j = i;
+    }
+    cuts.reverse();
+    let mut groups: Vec<Vec<f32>> = vec![Vec::new(); k];
+    for v in &x {
+        groups[cuts.iter().filter(|c| *v > **c).count()].push(*v);
+    }
+    groups.retain(|g| !g.is_empty());
+    // merge the least separated neighbours until every pair is a real gap
+    loop {
+        let st: Vec<(f32, f32)> = groups.iter().map(|g| centre_sd(g)).collect();
+        // (score, pair index): a pair's score is its separation; a group short of hits scores -1 with its
+        // closer neighbour so it is absorbed first
+        let mut worst: Option<(f32, usize)> = None;
+        fn consider(worst: &mut Option<(f32, usize)>, score: f32, i: usize) {
+            if worst.is_none_or(|(w, _)| score < w) {
+                *worst = Some((score, i));
+            }
+        }
+        for i in 0..groups.len().saturating_sub(1) {
+            let gap = st[i + 1].0 - st[i].0;
+            let sep = gap / ((st[i].1 * st[i].1 + st[i + 1].1 * st[i + 1].1) / 2.0).sqrt();
+            if gap < TOM_MIN_GAP_ST || sep < TOM_MIN_SEPARATION {
+                consider(&mut worst, sep.min(gap), i);
+            }
+        }
+        for (i, g) in groups.iter().enumerate() {
+            if g.len() < min_hits && groups.len() > 1 {
+                let left = (i > 0).then(|| st[i].0 - st[i - 1].0);
+                let right = (i + 1 < groups.len()).then(|| st[i + 1].0 - st[i].0);
+                let at = match (left, right) {
+                    (Some(l), Some(r)) if l < r => i - 1,
+                    (Some(_), None) => i - 1,
+                    _ => i,
+                };
+                consider(&mut worst, -1.0, at);
+            }
+        }
+        if groups.len() > MAX_CLUSTERS && worst.is_none() {
+            // too many real clusters: merge the closest pair
+            let at = (0..groups.len() - 1)
+                .min_by(|&a, &b| (st[a + 1].0 - st[a].0).total_cmp(&(st[b + 1].0 - st[b].0)))
+                .unwrap_or(0);
+            consider(&mut worst, 0.0, at);
+        }
+        let Some((_, i)) = worst else { break };
+        let hi = groups.remove(i + 1);
+        groups[i].extend(hi);
+    }
+    stats(&groups, n)
+}
+
+/// (median, standard deviation floored at [`TOM_MIN_SD_ST`]) of semitone values.
+fn centre_sd(g: &[f32]) -> (f32, f32) {
+    let mean = g.iter().sum::<f32>() / g.len().max(1) as f32;
+    let sd =
+        (g.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / g.len().max(1) as f32).sqrt();
+    (median(g), sd.max(TOM_MIN_SD_ST))
+}
+
+fn stats(groups: &[Vec<f32>], n: usize) -> Vec<TomCluster> {
+    let st: Vec<(f32, f32)> = groups.iter().map(|g| centre_sd(g)).collect();
+    let mut seps: Vec<Option<f32>> = vec![None; groups.len()];
+    for i in 0..groups.len().saturating_sub(1) {
+        let gap = st[i + 1].0 - st[i].0;
+        let sep = gap / ((st[i].1 * st[i].1 + st[i + 1].1 * st[i + 1].1) / 2.0).sqrt();
+        for k in [i, i + 1] {
+            seps[k] = Some(seps[k].map_or(sep, |s| s.min(sep)));
+        }
+    }
+    groups
+        .iter()
+        .zip(&st)
+        .zip(&seps)
+        .map(|((g, &(c, sd)), sep)| {
+            let hz = 2f32.powf(c / 12.0);
+            let sep_conf = sep.map_or(1.0, |s| (s / (3.0 * TOM_MIN_SEPARATION)).clamp(0.3, 1.0));
+            TomCluster {
+                fundamental_hz: hz,
+                note: note_of(hz),
+                n_hits: g.len(),
+                share: g.len() as f32 / n as f32,
+                spread_cents: sd * 100.0,
+                separation: *sep,
+                confidence: sep_conf * (g.len() as f32 / 6.0).min(1.0),
+            }
+        })
+        .collect()
 }
 
 /// Search ranges (Hz): (fundamental lo, fundamental hi, resonance hi).
@@ -367,9 +579,68 @@ pub fn analyse(
         click_db: median(&clicks),
         level_sd_db: std_dev(&levels),
         pitch_sd_cents: std_dev(&cents),
+        toms: if matches!(inst, Instrument::Tom | Instrument::FloorTom) {
+            cluster_toms(&f0s)
+        } else {
+            Vec::new()
+        },
         hits: out,
         confidence,
     })
+}
+
+/// Match a kit's toms to a reference stem's clusters (M082): `yours` and `reference` are fundamentals (Hz, any
+/// order). Returns, per entry of `yours`, the index into `reference` of its cluster, or `None` when the reference
+/// resolves fewer toms than the kit has. The assignment keeps the pitch order (the highest tom of the kit gets a
+/// higher cluster than the next one down), uses as many clusters as it can (each at most once) and, of those,
+/// minimises the total distance in semitones: a kit of three toms against a reference of four ends up on the three
+/// nearest, in order, not on the first three.
+pub fn match_toms(yours: &[f32], reference: &[f32]) -> Vec<Option<usize>> {
+    let n = yours.len();
+    let m = reference.len();
+    let mut out = vec![None; n];
+    if n == 0 || m == 0 {
+        return out;
+    }
+    let mut yi: Vec<usize> = (0..n).collect();
+    yi.sort_by(|&a, &b| yours[a].total_cmp(&yours[b]));
+    let mut ri: Vec<usize> = (0..m).collect();
+    ri.sort_by(|&a, &b| reference[a].total_cmp(&reference[b]));
+    let dist = |a: usize, b: usize| 12.0 * (yours[yi[a]] / reference[ri[b]]).log2().abs();
+    // f[a][b]: best (matches, -cost) pairing yours[..a] with reference[..b] in order, leaving some unmatched
+    let mut f = vec![vec![(0usize, 0.0f32); m + 1]; n + 1];
+    let better = |x: (usize, f32), y: (usize, f32)| x.0 > y.0 || (x.0 == y.0 && x.1 < y.1);
+    for a in 1..=n {
+        for b in 1..=m {
+            let mut best = f[a - 1][b];
+            if better(f[a][b - 1], best) {
+                best = f[a][b - 1];
+            }
+            let p = f[a - 1][b - 1];
+            let take = (p.0 + 1, p.1 + dist(a - 1, b - 1));
+            if better(take, best) {
+                best = take;
+            }
+            f[a][b] = best;
+        }
+    }
+    // walk back
+    let (mut a, mut b) = (n, m);
+    while a > 0 && b > 0 {
+        let cur = f[a][b];
+        let p = f[a - 1][b - 1];
+        let take = (p.0 + 1, p.1 + dist(a - 1, b - 1));
+        if cur == take {
+            out[yi[a - 1]] = Some(ri[b - 1]);
+            a -= 1;
+            b -= 1;
+        } else if cur == f[a - 1][b] {
+            a -= 1;
+        } else {
+            b -= 1;
+        }
+    }
+    out
 }
 
 /// Semitone intervals between successive toms, sorted high → low (e.g. `[5.0, 4.0]` for fourths/thirds).
@@ -558,5 +829,114 @@ mod tests {
             (iv[0] - 5.0).abs() < 0.05 && (iv[1] - 7.0).abs() < 0.05,
             "{iv:?}"
         );
+    }
+
+    /// A stem with several toms played in turn (each tom's hits one after the other).
+    fn tom_stem(toms: &[(f32, f32)]) -> (Vec<f32>, f32) {
+        let fs = 48000.0;
+        let mut x = Vec::new();
+        for (k, (f, dur)) in toms.iter().enumerate() {
+            x.extend(drum_track(&DrumSpec::tom(*f), fs, *dur, 0.6, 7 + k as u64));
+        }
+        (x, fs)
+    }
+
+    fn report(toms: &[(f32, f32)]) -> DrumReport {
+        let (x, fs) = tom_stem(toms);
+        let hits = detect(&x, fs, &OnsetParams::for_instrument(Instrument::Tom));
+        analyse(&x, fs, Instrument::Tom, &hits, 1.0).expect("report")
+    }
+
+    /// M082: three toms mixed in one stem come out as three clusters, low to high, each at its pitch.
+    #[test]
+    fn three_toms_are_three_clusters() {
+        let r = report(&[(96.0, 8.0), (128.0, 5.0), (172.0, 4.0)]);
+        assert_eq!(r.toms.len(), 3, "{:?}", r.toms);
+        for (c, f) in r.toms.iter().zip([96.0, 128.0, 172.0]) {
+            assert!(
+                (c.fundamental_hz - f).abs() / f < 0.03,
+                "{} vs {f}",
+                c.fundamental_hz
+            );
+            assert!(c.confidence > 0.5, "{c:?}");
+            assert!(c.separation.is_some_and(|s| s > 3.0), "{c:?}");
+        }
+        assert!(r
+            .toms
+            .windows(2)
+            .all(|w| w[0].fundamental_hz < w[1].fundamental_hz));
+        // the stem median is the middle tom's neighbourhood, not any tom's pitch in general
+        assert!(r.toms.iter().map(|c| c.n_hits).sum::<usize>() >= 10);
+    }
+
+    #[test]
+    fn one_tom_is_one_cluster_and_has_no_separation() {
+        let r = report(&[(120.0, 8.0)]);
+        assert_eq!(r.toms.len(), 1, "{:?}", r.toms);
+        assert!(r.toms[0].separation.is_none());
+        assert!((r.toms[0].fundamental_hz - 120.0).abs() < 4.0);
+        // kicks and snares are not clustered
+        let k = run(DrumSpec::kick(60.0), Instrument::Kick);
+        assert!(k.toms.is_empty());
+    }
+
+    /// Pitch readings that scatter more than a cluster's spread are one tom, not two; stray readings are dropped.
+    #[test]
+    fn scatter_is_not_a_tom_and_strays_are_dropped() {
+        // one broad tom: readings every 0.1 semitone over 1.5 semitones around 68 Hz
+        let mut f: Vec<f32> = (0..16)
+            .map(|i| 68.0 * 2f32.powf((i as f32 - 8.0) * 0.1 / 12.0))
+            .collect();
+        let one = cluster_toms(&f);
+        assert_eq!(one.len(), 1, "{one:?}");
+        // plus two stray readings (a cymbal / snare bleed)
+        f.extend([210.0, 331.0]);
+        let strays = cluster_toms(&f);
+        assert_eq!(strays.len(), 1, "{strays:?}");
+        assert!((strays[0].fundamental_hz - 68.0).abs() < 1.5);
+        // two tight groups 1.2 semitones apart stay one (below the minimum gap)
+        let close: Vec<f32> = (0..10)
+            .flat_map(|i| {
+                [
+                    100.0 * (1.0 + 0.002 * i as f32),
+                    107.0 * (1.0 + 0.002 * i as f32),
+                ]
+            })
+            .collect();
+        assert_eq!(cluster_toms(&close).len(), 1);
+        // not enough hits
+        assert!(cluster_toms(&[100.0, 100.5]).is_empty());
+    }
+
+    #[test]
+    fn four_toms_and_a_cap() {
+        let mut f = Vec::new();
+        for c in [80.0f32, 100.0, 126.0, 160.0, 200.0] {
+            f.extend((0..12).map(|i| c * (1.0 + 0.004 * (i % 5) as f32)));
+        }
+        let cl = cluster_toms(&f);
+        assert!(cl.len() <= MAX_CLUSTERS, "{cl:?}");
+        assert!(cl.len() >= 3);
+    }
+
+    #[test]
+    fn toms_match_in_order_on_the_nearest_clusters() {
+        // equal counts: rank
+        assert_eq!(
+            match_toms(&[136.7, 120.5, 67.5], &[67.8, 122.1, 137.1]),
+            vec![Some(2), Some(1), Some(0)]
+        );
+        // three toms against four clusters: the three nearest, in order (the 200 Hz one is skipped)
+        assert_eq!(
+            match_toms(&[100.0, 140.0, 70.0], &[70.0, 98.0, 142.0, 200.0]),
+            vec![Some(1), Some(2), Some(0)]
+        );
+        // fewer clusters than toms: the farthest tom goes without
+        let m = match_toms(&[136.7, 120.5, 67.5], &[67.8, 128.6]);
+        assert_eq!(m.iter().flatten().count(), 2);
+        assert_eq!(m[2], Some(0));
+        // nothing to match
+        assert_eq!(match_toms(&[100.0], &[]), vec![None]);
+        assert!(match_toms(&[], &[100.0]).is_empty());
     }
 }

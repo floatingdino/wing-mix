@@ -81,7 +81,7 @@ Thresholds below are at scrutiny 1.0; they scale with `SetupConfig::scrutiny` (M
 
 | Kind | Measured | Flagged when | Suggested change | Actuation |
 |---|---|---|---|---|
-| Drum tuning | fundamental (Hz, note): median over the loud hits (within 12 dB of the p98 hit level; quieter ones are ghost notes and other drums' bleed); snare body 20–120 ms after the hit (later, the snare mic hears the toms ring) | > 1 semitone (snare 1.5) apart; > 6 semitones: "too far to retune, shape with EQ" at half confidence (toms: not compared, the stem mixes every tom); a snare reading within 50 cents of a tom channel's: not compared (sympathetic ring) | "tune up/down ~N semitones" | advisory |
+| Drum tuning | fundamental (Hz, note): median over the loud hits (within 12 dB of the p98 hit level; quieter ones are ghost notes and other drums' bleed); snare body 20–120 ms after the hit (later, the snare mic hears the toms ring) | > 1 semitone (snare 1.5) apart; > 6 semitones: "too far to retune, shape with EQ" at half confidence (toms: compared with their own cluster, see below; a tom beyond 6 semitones of it: not compared); a snare reading within 50 cents of a tom channel's: not compared (sympathetic ring) | "tune up/down ~N semitones" | advisory |
 | Drum damping | ring time (T60 of the fundamental) | > 2× longer or shorter | more / less damping (or gate release) | advisory |
 | Trim | peak, true peak, active RMS at the input | > 3 dB from the preamp target (−18 dBFS average, peaks < −6 dBFS); trimming up stops at −12 dBFS peaks | `in/trim` (remit envelope: 6 dB per step) | actuatable |
 | Idle input | input peak < −40 dBFS (a source that did not play: bleed only) | always | "barely any signal: check the gain while it plays"; nothing else compared | advisory |
@@ -146,11 +146,25 @@ AdviceItem { id, kind, strip, title, detail, evidence: [{ what, reference, yours
 - Channel `notes` explain what was not compared and why (stem below the confidence floor, coarse fallback,
   compressor on with an input-tap capture).
 
+Per-tom matching (M082): the reference toms stem mixes every tom, so its loud hits' fundamentals are clustered by
+pitch (optimal 1-D k-means in semitones, then neighbours merged until each pair is ≥ 2 semitones and ≥ 2 pooled
+standard deviations apart and each cluster has ≥ 3 hits and ≥ 1.5 % of them; stray readings with fewer than 3 hits
+within ±0.7 semitone are dropped first; at most 5 clusters are kept). Setup advice drops the cluster within 100 cents
+of the reference snare's pitch (the snare's bleed), keeps the strongest 4, and assigns the kit's toms that played to
+the clusters in pitch order, each cluster once, minimising the total semitone distance. A tom's tuning item quotes its
+cluster ("#k of n", hits, spread) and carries the cluster's confidence (separation from its neighbours × hits/6);
+with fewer clusters than toms the extra tom is not compared (note); with no clusters (old summary, too few hits) the
+stem median is used as before.
+
 ## Limits / follow-ups
 
 - The EQ fit is a regularised least-squares fit (M078), not a perceptual one: it matches long-term spectra, so a live
   mic against a produced, separated vocal still gets large low-mid cuts (the reference stem is thin).
-- Toms are one stem: per-tom tuning needs a clustering of the toms stem by pitch.
+- Toms are one stem (M082): its loud hits' pitches are clustered into up to 4 toms and each tom channel is matched to
+  the cluster nearest in pitch order. A rack tom played in few hits (≲ 6) or two toms less than ~2 semitones apart
+  merge into one cluster; a kit with more toms than clusters leaves the extra tom uncompared (with a note). The
+  reference records resolve one dominant (floor) tom plus one to three sparsely hit ones, so most per-tom items
+  carry the cluster's (lower) confidence.
 - WING delay FACTOR (note multiplier) is ignored: the TIME param is set directly.
 - Reverb decay ≈ RT60 is uncalibrated against the WING algorithms.
 - Live capture is from the strip taps (post-fader). Capturing through the solo bus (M062 sweep) and pre-processing
