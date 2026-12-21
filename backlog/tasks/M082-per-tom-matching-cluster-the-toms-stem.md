@@ -2,7 +2,7 @@
 id: M082
 title: Per-tom matching (cluster the toms stem)
 stage: S4
-status: review
+status: done
 owner: sonnet-agent
 depends: [M078]
 branch: task/M082
