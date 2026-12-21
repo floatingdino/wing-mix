@@ -9,6 +9,7 @@ use mix_setup::tone::ltas_centres;
 use mix_setup::Instrument;
 
 use super::fx::Want;
+use super::toms;
 use super::{
     hz, item_id, match_stem, th, Actuation, AdviceItem, AdviceKind, CaptureTap, ChannelAdvice,
     ChannelCapture, Ctx, Evidence,
@@ -105,7 +106,7 @@ pub(super) fn advise(
     adv.stem = Some(m);
     let inst = Instrument::from_name(&c.summary.instrument);
     if allowed.drum && inst.is_drum() {
-        drum(ctx, c, stem, factor, &mut adv);
+        drum(ctx, c, t, stem, factor, &mut adv);
     }
     if allowed.tone {
         tone(ctx, c, &set, stem, factor, &mut adv);
@@ -173,7 +174,7 @@ const IDLE_PEAK_DBFS: f32 = -40.0;
 /// Trim up only as far as input peaks at this level (headroom for louder passages than the capture).
 const TRIM_UP_PEAK_DBFS: f32 = -12.0;
 
-fn idle(c: &ChannelCapture) -> bool {
+pub(super) fn idle(c: &ChannelCapture) -> bool {
     c.tap == CaptureTap::Input && c.summary.gain.peak_dbfs < IDLE_PEAK_DBFS
 }
 
@@ -292,16 +293,38 @@ fn trim(ctx: &Ctx<'_>, c: &ChannelCapture, set: &StripSettings, adv: &mut Channe
 
 // ---------------------------------------------------------------------------------------------- drums
 
-fn drum(ctx: &Ctx<'_>, c: &ChannelCapture, stem: &StemSetup, factor: f32, adv: &mut ChannelAdvice) {
+fn drum(
+    ctx: &Ctx<'_>,
+    c: &ChannelCapture,
+    t: &StemTargets,
+    stem: &StemSetup,
+    factor: f32,
+    adv: &mut ChannelAdvice,
+) {
     let (Some(r), Some(y)) = (&stem.summary.drum, &c.summary.drum) else {
         return;
     };
     let s = ctx.s();
     let inst = Instrument::from_name(&c.summary.instrument);
     let toms = matches!(inst, Instrument::Tom | Instrument::FloorTom);
-    let f = if toms { factor * 0.6 } else { factor };
+    // M082: the toms stem mixes every tom; each tom channel is compared with its own pitch cluster
+    let tom_ref = if toms {
+        toms::reference(ctx, c, t, r)
+    } else {
+        toms::TomRef::Stem
+    };
+    let (rf, rnote, tom_conf) = match &tom_ref {
+        toms::TomRef::Cluster { tom, .. } => (tom.fundamental_hz, tom.note.clone(), tom.confidence),
+        _ => (r.fundamental_hz, r.note.clone(), 1.0),
+    };
+    let f = match tom_ref {
+        toms::TomRef::Cluster { .. } => factor * 0.85,
+        _ if toms => factor * 0.6,
+        _ => factor,
+    };
     let cf = conf(r.confidence, y.confidence, f);
-    let st = 12.0 * (r.fundamental_hz / y.fundamental_hz).log2();
+    let cf_tune = cf * tom_conf;
+    let st = 12.0 * (rf / y.fundamental_hz).log2();
     let lim = if inst == Instrument::Snare {
         th::TUNE_SNARE_ST
     } else {
@@ -309,15 +332,24 @@ fn drum(ctx: &Ctx<'_>, c: &ChannelCapture, stem: &StemSetup, factor: f32, adv: &
     } * s;
     let ev_pitch = Evidence::num(
         "fundamental",
-        Some(r.fundamental_hz as f64),
+        Some(rf as f64),
         Some(y.fundamental_hz as f64),
         "Hz",
     )
     .with_text(format!(
         "ref {:.0} Hz ({}), yours {:.0} Hz ({})",
-        r.fundamental_hz, r.note, y.fundamental_hz, y.note
+        rf, rnote, y.fundamental_hz, y.note
     ));
     let tom_far = toms && st.abs() > th::MAX_RETUNE_ST;
+    let unmatched = matches!(tom_ref, toms::TomRef::Unmatched { .. });
+    if let toms::TomRef::Unmatched { resolves } = tom_ref {
+        adv.notes.push(format!(
+            "the reference toms stem resolves {resolves} tom{}, fewer than your kit's: no reference pitch for this \
+             tom ({:.0} Hz); tuning not compared",
+            if resolves == 1 { "" } else { "s" },
+            y.fundamental_hz
+        ));
+    }
     // M076 (real multitrack): the snare mic read 139 Hz, the rack tom next to it 136 Hz; the FOH snare (the same
     // drum) read 181 Hz. A snare pitch on top of a tom's is the tom ringing in sympathy in the snare mic.
     let sympathetic = (inst == Instrument::Snare)
@@ -339,15 +371,23 @@ fn drum(ctx: &Ctx<'_>, c: &ChannelCapture, stem: &StemSetup, factor: f32, adv: &
             y.fundamental_hz
         ));
     }
-    if tom_far {
-        // the toms stem holds every tom (its median pitch): a rack tom an octave above it is not out of tune
-        adv.notes.push(format!(
-            "the reference toms stem (median {:.0} Hz) mixes every tom; this tom ({:.0} Hz) is too far from it \
-             to compare its tuning",
-            r.fundamental_hz, y.fundamental_hz
-        ));
+    if tom_far && !unmatched {
+        if let toms::TomRef::Cluster { rank, of, .. } = &tom_ref {
+            adv.notes.push(format!(
+                "the nearest reference tom (#{rank} of {of}, {rf:.0} Hz) is too far from this tom ({:.0} Hz) to \
+                 compare its tuning",
+                y.fundamental_hz
+            ));
+        } else {
+            // the toms stem holds every tom (its median pitch): a rack tom an octave above it is not out of tune
+            adv.notes.push(format!(
+                "the reference toms stem (median {:.0} Hz) mixes every tom; this tom ({:.0} Hz) is too far from it \
+                 to compare its tuning",
+                r.fundamental_hz, y.fundamental_hz
+            ));
+        }
     }
-    if st.abs() > lim && st.is_finite() && !tom_far && sympathetic.is_none() {
+    if st.abs() > lim && st.is_finite() && !tom_far && !unmatched && sympathetic.is_none() {
         let dir = if st < 0.0 { "down" } else { "up" };
         // beyond a few semitones a head cannot get there (slack or choked): a different drum, or a layered /
         // sampled reference; say so rather than "tune down 10 semitones", and trust it less (M076)
@@ -356,19 +396,19 @@ fn drum(ctx: &Ctx<'_>, c: &ChannelCapture, stem: &StemSetup, factor: f32, adv: &
             format!(
                 "{}: ref fundamental {:.0} Hz ({}), yours {:.0} Hz ({}): {:.0} semitones apart, too far to retune; \
                  a different drum or a layered reference: shape around {:.0} Hz with EQ",
-                c.name, r.fundamental_hz, r.note, y.fundamental_hz, y.note, st.abs(), r.fundamental_hz
+                c.name, rf, rnote, y.fundamental_hz, y.note, st.abs(), rf
             )
         } else {
             format!(
                 "{}: ref fundamental {:.0} Hz ({}), yours {:.0} Hz ({}): tune {dir} ~{:.0} semitone{} or support {:.0} Hz with EQ",
                 c.name,
-                r.fundamental_hz,
-                r.note,
+                rf,
+                rnote,
                 y.fundamental_hz,
                 y.note,
                 st.abs(),
                 if st.abs().round() == 1.0 { "" } else { "s" },
-                r.fundamental_hz
+                rf
             )
         };
         adv.items.push(AdviceItem {
@@ -376,7 +416,13 @@ fn drum(ctx: &Ctx<'_>, c: &ChannelCapture, stem: &StemSetup, factor: f32, adv: &
             kind: AdviceKind::DrumTuning,
             strip: c.strip.clone(),
             title,
-            detail: if toms {
+            detail: if let toms::TomRef::Cluster { tom, rank, of } = &tom_ref {
+                format!(
+                    "compared with reference tom #{rank} of {of} (lowest = 1): the toms stem's pitch cluster of \
+                     {} hits, spread {:.0} cents; matched to your toms by pitch order and distance",
+                    tom.n_hits, tom.spread_cents
+                )
+            } else if toms {
                 "the reference toms stem mixes every tom: compared with its median pitch; keep your toms' \
                  intervals and move the set"
                     .into()
@@ -389,7 +435,7 @@ fn drum(ctx: &Ctx<'_>, c: &ChannelCapture, stem: &StemSetup, factor: f32, adv: &
                 ev_pitch.clone(),
                 Evidence::num("interval", Some(0.0), Some(-st as f64), "semitones"),
             ],
-            confidence: if far { cf * 0.5 } else { cf },
+            confidence: if far { cf_tune * 0.5 } else { cf_tune },
             actuation: Actuation::Advisory {
                 reason: "drum tuning is done on the instrument".into(),
             },

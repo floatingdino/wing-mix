@@ -15,6 +15,8 @@ criterion = { workspace = true }
 wing-blocks = { workspace = true }
 # Real-multitrack regression (M076; skips when the local fixtures are absent).
 mix-fixtures = { path = "../mix-fixtures" }
+# Reads cached reference stems in the toms-clustering exploration test (M082).
+hound = { workspace = true }
 
 [[bench]]
 name = "setup"

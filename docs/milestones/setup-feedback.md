@@ -200,7 +200,7 @@ Directions, checked against the material (fixtures/README.md has no per-song lis
 ## Proposed follow-ups
 
 1. Karaoke pass speed-up: overlap 2 / a smaller segment, measured against the lead/backing split above.
-2. Per-tom matching: cluster the toms stem's hits by pitch and match each tom channel to a cluster.
+2. ~~Per-tom matching: cluster the toms stem's hits by pitch and match each tom channel to a cluster.~~ Done in M082.
 3. Regularised EQ fit for vocals (penalise opposing shelves, cap band count by comparability).
 4. Low cut from the excess's slope, not only its band edge.
 5. mix-sources classification: keys on unnamed channels, backing vs lead from level and activity.

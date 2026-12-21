@@ -45,6 +45,7 @@ mod channel;
 mod fx;
 #[cfg(test)]
 mod tests;
+mod toms;
 
 use mix_core::action::{Action, ParamChange};
 use mix_core::ids::{ParamId, StripId};
