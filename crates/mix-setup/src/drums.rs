@@ -36,6 +36,8 @@ fn body_window(i: Instrument) -> (f32, f32) {
     }
 }
 const NFFT: usize = 1 << 16;
+/// Hits counted for the pitch: within this of the p90 hit level (dB).
+const LOUD_HITS_DB: f32 = 12.0;
 
 /// Per-hit tuning measurement.
 #[derive(Clone, Debug)]
@@ -307,8 +309,18 @@ pub fn analyse(
         ht.click_db = pow_db(band / total.max(1e-20));
         out.push(ht);
     }
-    let f0s: Vec<f32> = out.iter().filter_map(|h| h.fundamental_hz).collect();
+    // the pitch is the loud hits' (within LOUD_HITS_DB of the p90 hit level): quieter "hits" are ghost notes and
+    // other drums bleeding into the mic (M076: snare mic hits 20 dB down read 120-150 Hz, the toms; the loud
+    // ones 175-180 Hz, the snare)
+    let peaks: Vec<f32> = out.iter().map(|h| h.peak_db).collect();
+    let loud = crate::util::percentile(&peaks, 0.9) - LOUD_HITS_DB;
+    let f0s: Vec<f32> = out
+        .iter()
+        .filter(|h| h.peak_db >= loud)
+        .filter_map(|h| h.fundamental_hz)
+        .collect();
     let n_pitched = f0s.len();
+    let n_loud = out.iter().filter(|h| h.peak_db >= loud).count();
     if n_pitched == 0 {
         return None;
     }
@@ -327,13 +339,13 @@ pub fn analyse(
     let cents: Vec<f32> = f0s.iter().map(|f| 1200.0 * (f / f0).log2()).collect();
     let prom = median(
         &out.iter()
-            .filter(|h| h.fundamental_hz.is_some())
+            .filter(|h| h.fundamental_hz.is_some() && h.peak_db >= loud)
             .map(|h| h.prominence_db)
             .collect::<Vec<_>>(),
     );
     let confidence = ((n_pitched as f32 / 6.0).min(1.0)
         * ((prom - 6.0) / 12.0).clamp(0.3, 1.0)
-        * (n_pitched as f32 / hits.len() as f32).max(0.3)
+        * (n_pitched as f32 / n_loud.max(1) as f32).max(0.3)
         * bleed_factor)
         .clamp(0.0, 1.0);
     Some(DrumReport {
@@ -496,6 +508,26 @@ mod tests {
             .collect();
         let (f, _) = lowest_strong_peak(&q, df, 60.0, 350.0, 12.0, 6.0).expect("a peak");
         assert!((f - 98.0).abs() < 1.0, "picked {f} Hz");
+    }
+
+    /// M076 (real snare mic): the loud hits read the snare (175-180 Hz), the many hits 20 dB down (ghost notes,
+    /// toms bleeding in) read the toms (120-150 Hz) and pulled the median there. The pitch is the loud hits'.
+    #[test]
+    fn quiet_bleed_hits_do_not_set_the_pitch() {
+        let fs = 48000.0;
+        let snare = drum_track(&DrumSpec::snare(180.0), fs, 12.0, 1.0, 3);
+        let mut toms = drum_track(&DrumSpec::tom(136.0), fs, 12.0, 0.25, 4);
+        // shift the tom hits off the snare's and bring them 20 dB down; three for every snare hit
+        toms.rotate_right((0.125 * fs) as usize);
+        let x: Vec<f32> = snare.iter().zip(&toms).map(|(a, b)| a + 0.1 * b).collect();
+        let hits = detect(&x, fs, &OnsetParams::for_instrument(Instrument::Snare));
+        let r = analyse(&x, fs, Instrument::Snare, &hits, 1.0).expect("report");
+        assert!(r.n_hits > r.n_pitched, "{} {}", r.n_hits, r.n_pitched);
+        assert!(
+            (r.fundamental_hz - 180.0).abs() < 6.0,
+            "{}",
+            r.fundamental_hz
+        );
     }
 
     #[test]
