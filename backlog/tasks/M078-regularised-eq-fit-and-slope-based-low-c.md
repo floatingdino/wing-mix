@@ -2,7 +2,7 @@
 id: M078
 title: Regularised EQ fit and slope-based low cut
 stage: S4
-status: review
+status: done
 owner: agent-M078
 depends: [M076]
 branch: task/M078
