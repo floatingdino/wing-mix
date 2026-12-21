@@ -190,10 +190,13 @@ Directions, checked against the material (fixtures/README.md has no per-song lis
 - ~~Low cut for a large sub excess: the corner rule (0.6 × the band edge) gives "low cut at 20 Hz" for a 24 dB excess
   below 31 Hz on the kick.~~ Corner from the excess, M078 (below).
 - Unnamed channels 28 and 29 classify as `bass_di` (likely keys); every VOX channel classifies as `lead_vocal`.
-  The FOH lead/backing split is inverted for a three-voice blend.
-- The drive metric is not calibrated on real material; drive advice is now limited to guitar and bass.
-- Trims vary ~10 dB between songs (per-song level, not gain staging); trims should come from the whole show.
-- Snare ring in the records varies 0.42–0.87 s; damping advice per song will flip-flop.
+  The FOH lead/backing split is inverted for a three-voice blend. (M079: roles; M081: the split over the whole show.)
+- ~~The drive metric is not calibrated on real material; drive advice is now limited to guitar and bass.~~
+  Calibrated, M081 (below).
+- ~~Trims vary ~10 dB between songs (per-song level, not gain staging); trims should come from the whole show.~~
+  Show-level trims, M081.
+- ~~Snare ring in the records varies 0.42–0.87 s; damping advice per song will flip-flop.~~ Show median with
+  consistency gating, M081.
 - Cascade slower than realtime for full songs (1.03–1.14×; 0.88× only for the 80 s excerpt): the karaoke pass
   dominates.
 
@@ -256,3 +259,70 @@ Vocal channels (33, VOX 1–3) and kick; "opposing" = two EQ items cancelling > 
 - Synthetic sim test `mis_set_vocal_strip_is_flagged_with_the_right_direction`: the vocal low cut is now 160 Hz
   (was 250 Hz against the reference scene's 100 Hz); the compressor's comp_score stays saturated at 1 after one
   step, so the test checks level spread and LRA moving towards the reference instead.
+
+## M081: show-level advice (trims, damping, drive) and the lead vocal over the show
+
+Measured on task/M081, 2026-12-21, on the same three sections (I Know That I Know, Show me Your Face, Holy Forever)
+against the records (`ref`) and the FOH recordings (`foh`), without separating again: the reference profiles cached
+by M079 were re-measured from the cached stems for the new drive fields (summary v3), the multitracks measured once
+per song (`setup-report A B C --multitrack a --multitrack b --multitrack c --measurements show.meas.json`).
+`apps/wing-mixd/tests/fixture_setup_show.rs` rebuilds the show from those files (`WINGMIX_SETUP_SHOW=<dir>` with
+`<show>.meas.json` and one `<label>.json` profile per song; skips without them) for every subset of two or more
+songs and fails if any channel's trim, damping, tuning or drive direction differs between subsets or if the lead
+vocal changes between songs. Docs: docs/setup-feedback.md#show-level-advice-m081.
+
+Per channel, before = each song's own report (M079, unchanged per song), after = the show's report (identical for
+`ref` and `foh` where the FOH stems agree with the records; differences named). "idle" = barely any signal in that
+song (Show me Your Face has no drums and no acoustic).
+
+| Channel | Aspect | Before: I Know / Show / Holy | After: show (ref) | After: show (foh) |
+|---|---|---|---|---|
+| 06-Tom 1 | trim | up 8 / idle / up 7 | up 7 (loudest: I Know) | same |
+| 08-Tom 3 | trim | up 4 / idle / up 4 | up 4 | same |
+| 22-AC | trim | up 3 / idle / up 3 | up 3 (loudest: Holy) | same |
+| 31-TX | trim | up 8 / up 24 / up 22 | up 8 (loudest: I Know) | same |
+| 33 | trim | up 22 / up 26 / up 22 | up 22 | same |
+| 28 | trim | up 4 / up 11 / — | — (loudest: Holy, 0.3 dB) | same |
+| 29 | trim | — / up 5 / — | — | same |
+| 09-OH L | trim | — / up 24 / — | — | same |
+| 38-VOX 1 | trim | up 6 / up 16 / — | — (loudest: Holy, 2.5 dB) | same |
+| 39-VOX 2 | trim | — / up 5 / — | — | same |
+| 40-VOX 3 | trim | — / up 14 / — | — | same |
+| 04-Snare | damping | less (ref 866 vs 325 ms) / idle / — (427 vs 375 ms) | — (median 646 vs 350 ms: within 2×) | — |
+| 06-Tom 1 | damping | more (431 vs 1137 ms) / idle / — | — (median 634 vs 1097 ms) | — |
+| 07-Tom 2 | damping | ref: more / idle / more; foh: — / idle / more | more (634 vs 2167 ms) | more (1060 vs 2167 ms) |
+| 08-Tom 3 | damping | more / idle / more | more (634 vs 3035 ms) | same direction (1060 vs 3035 ms) |
+| 03-Kick | tuning | 10 st apart (35 vs 62 Hz) / idle / down 5 st (47 vs 63 Hz) | 8 st apart (40 vs 63 Hz): a different drum or a layer | — (FOH kick = yours) |
+| 04-Snare | tuning | down 2 / idle / down 2 | down 2 st (156 vs 176 Hz) | — |
+| 08-Tom 3 | tuning | — / idle / up 2 | up 1 st (73 vs 67 Hz) | — |
+| 21-BASS, 23-BASS DRY | drive | — (old score: no item) | — (clean 0.0 vs 0.0–0.18) | same |
+| 33 | drive | — (old score: both high gain 0.75) | — (the records' guitar stems are chord beds: not compared, a note) | same |
+
+- Before, 10 of the 20 rows differ between the songs where the channel plays (advice in one song, none in
+  another: six trims, snare and tom 1 damping, tom 3 tuning; kick tuning "too far" vs "down 5 st"), and 31-TX's trim
+  is 8 vs 22–24 dB. No row points in opposite directions on this fixture, so the gating's job here is presence
+  and size: one item, from the loudest song or the median, instead of three. After, every subset of two or three
+  songs gives the same direction per channel (the fixture test).
+- Trims now stage the loudest section: 31-TX is +8 dB (its loudest song, where it peaks −20.5 dBFS) rather than the
+  +22/+24 dB that its quiet songs asked for, and VOX 1–3 get none (their loudest song is within 3 dB of the target).
+- Other items need half of the songs that compared them and no opposite: 03-Kick's low-mid EQ (−4.5 dB at 133 Hz
+  in I Know, +6 dB at 225 Hz in Holy) is a note, as are 28/29's low cuts that only Show asked for.
+- Lead / backing over the show: per song VOX 2 was already lead in all three, but Holy's split was below the role
+  gate (confidence 0.40: generic advice); over the show (VOX 2 sings 67 % of the time at +0 dB, VOX 3 59 % at
+  −5 dB, VOX 1 58 % at −6 dB) the split is 0.67–0.69 in every song.
+
+Drive calibration (crates/mix-setup/src/drive.rs; numbers in docs/setup-feedback.md#drive-calibration-m081): the old
+score (slope, odd/even, crest, sustain, flatness) read every source crunch or high gain, the raw vocal mics included.
+Now: single-line harmonic slope (−12..−4 dB/oct) and frame crest (7..3 dB; not for bass). Fixture: channel 33 (a
+modeler) 0.50–0.64 crunch where it plays a line (Holy), 0.0 from the crest alone where it plays chords (I Know: not
+compared); vocals 0.05–0.18, bass 0–0.18, acoustic and keys 0. The records' guitar stems are clean chord beds
+(`line: false`), so no drive advice against them; the bass stems read clean (0.0–0.21).
+
+Open:
+
+- Show me Your Face's multitrack section has no drums: the show's drum advice comes from two songs.
+- Drive against a reference guitar needs a single-line passage in the reference; chord beds (all three records)
+  give no drive comparison.
+- The GUI (WingMix SetupView) shows the per-song report; the show report is in the protocol (`setup_show`) and the
+  CLI, not yet in the GUI.
+

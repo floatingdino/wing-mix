@@ -2494,6 +2494,13 @@ fn show_drive_disagreement_is_a_note() {
         d.len() == 1 && d[0].title.contains("less amp gain"),
         "{d:#?}"
     );
+    // a reference read from the crest alone (chords) is not compared: no drive spread for that song
+    let mut chords = with_drive(base.clone(), "high_gain", 0.9);
+    chords.drive.as_mut().unwrap().line = false;
+    let tc = targets(vec![(StemKind::Guitar, stem(chords))]);
+    let r = show(&c, &[("A", Some(&ta), y()), ("B", Some(&tc), y())]);
+    assert_eq!(spread(&r, "drive").songs.len(), 1);
+    assert_eq!(spread(&r, "drive").verdict, Verdict::Advised);
 }
 
 #[test]

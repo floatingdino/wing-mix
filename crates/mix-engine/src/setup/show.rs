@@ -909,8 +909,11 @@ fn show_drive(
         let (Some(c), Some(st)) = (caps[i], song_stem(input, advs, i)) else {
             continue;
         };
+        // only readings of a single line on both sides are compared (the per-song report notes the rest)
         if let (Some(r), Some(y)) = (&st.summary.drive, &c.summary.drive) {
-            pairs.push((i, r, y));
+            if r.line && y.line {
+                pairs.push((i, r, y));
+            }
         }
     }
     if pairs.is_empty() {
