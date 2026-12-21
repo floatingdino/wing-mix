@@ -128,6 +128,14 @@ pub enum Evidence {
         reason: String,
     },
     Override,
+    /// Lead vs backing decided across the show's vocal channels ([`crate::ensemble`]).
+    VocalSplit {
+        lead: bool,
+        sung_fraction: f32,
+        rel_level_db: f32,
+        margin: f32,
+        note: String,
+    },
 }
 
 /// A ranked candidate.
@@ -147,6 +155,9 @@ pub struct Classification {
     pub overridden: bool,
     /// Feature classifier output (None without a capture or when it abstained).
     pub features: Option<FeatureVerdict>,
+    /// Show-level notes on the verdict (lead/backing split, M079), for the user.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 impl Classification {
@@ -261,6 +272,14 @@ impl<'kb> Identifier<'kb> {
             .collect()
     }
 
+    /// Classify every strip of a show: [`Self::classify_all`], then the decisions that need all channels at once
+    /// (lead vs backing vocals, [`crate::ensemble::resolve_vocal_roles`]).
+    pub fn classify_show(&self, strips: &[StripInput]) -> Vec<Classification> {
+        let mut cls = self.classify_all(strips);
+        crate::ensemble::resolve_vocal_roles(strips, &mut cls);
+        cls
+    }
+
     fn label_best(&self, s: &StripInput) -> Option<SourceType> {
         let acc = self.labels(s);
         acc.into_iter()
@@ -346,6 +365,7 @@ impl<'kb> Identifier<'kb> {
                 }],
                 overridden: true,
                 features: verdict,
+                notes: Vec::new(),
             };
         }
         let mut acc = self.labels(s);
@@ -444,6 +464,7 @@ impl<'kb> Identifier<'kb> {
             ranked,
             overridden: false,
             features: verdict,
+            notes: Vec::new(),
         }
     }
 }
@@ -465,6 +486,7 @@ mod tests {
             onset_rate_hz: p.onset_rate_hz,
             gated_fraction: 0.0,
             rms_dbfs: -20.0,
+            pitch: None,
         }
     }
 

@@ -2,10 +2,10 @@
 id: M079
 title: Channel role classification for setup (keys, lead vs backing vocals)
 stage: S4
-status: todo
-owner: -
+status: in_progress
+owner: agent-M079
 depends: [M076]
-branch: -
+branch: task/M079
 model: opus
 ---
 
@@ -25,3 +25,6 @@ inverted (backing much louder than lead), flag low confidence rather than compar
 
 ## Log
 - 2026-12-21 coordinator: created from M076 objections (docs/milestones/setup-feedback.md).
+- 2026-12-21 agent-M079: started. mix-sources: `pitch` (YIN voicing/f0/sung share), pitch cue bass→keys in the
+  feature classifier, `guitar/driven` prototype (ch 33: crest 7 dB), `ensemble` lead/backing split
+  (`Identifier::classify_show`). Next: role confidence in setup (mix-engine), overrides (daemon/CLI/GUI), docs.
