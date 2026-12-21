@@ -1,7 +1,8 @@
 //! M075 end to end through the control socket: setup feedback on the embedded sim (degraded scene) against a
 //! reference separated by the stdlib mock stem sidecar (band-split "stems", no weights). Covers `setup_get`
 //! (stems availability), `setup_compute` (capture → measure → report), `setup_dismiss` (persisted), `setup_apply`
-//! (a direct actuator move + `undo`) and `setup_separate`'s install hint. Skipped without `python3`.
+//! (a direct actuator move + `undo`), `setup_separate`'s install hint and the show (`setup_show`, M081). Skipped
+//! without `python3`.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -161,6 +162,35 @@ fn setup_feedback_without_stems_says_so() {
         "{}",
         rep["notes"]
     );
+    // M081: every compute adds its song to the show (the same reference replaces its song)
+    let sh = d.req(json!({"cmd": "setup_show"}));
+    assert_eq!(sh["songs"].as_array().unwrap().len(), 1, "{}", sh["songs"]);
+    let label = sh["songs"][0]["label"].as_str().unwrap().to_string();
+    let show = &sh["report"];
+    assert_eq!(show["show"]["songs"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        show["channels"].as_array().unwrap().len(),
+        rep["channels"].as_array().unwrap().len()
+    );
+    // strip taps are post-fader (processed): no whole-show trim, the spreads list is there
+    assert!(show["show"]["spreads"].is_array());
+    d.req(json!({"cmd": "setup_compute", "capture_s": 2, "wait": true}));
+    assert_eq!(
+        d.req(json!({"cmd": "setup_show"}))["songs"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(d
+        .try_req(json!({"cmd": "setup_show", "remove": "nope"}))
+        .is_err());
+    let sh = d.req(json!({"cmd": "setup_show", "remove": label}));
+    assert!(sh["songs"].as_array().unwrap().is_empty() && sh["report"].is_null());
+    assert!(d
+        .try_req(json!({"cmd": "setup_apply", "ids": ["x"], "show": true}))
+        .unwrap_err()
+        .contains("no songs"));
     d.req(json!({"cmd": "quit"}));
 }
 

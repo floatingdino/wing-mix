@@ -1,5 +1,6 @@
 //! Setup feedback commands of the daemon (M075): `setup_compute`, `setup_get`, `setup_dismiss`, `setup_apply`,
-//! `setup_separate`; M079: `setup_roles`, `setup_set_role` (per-strip role overrides). A child of [`super`] so it can use the engine thread's private state; the measuring itself is
+//! `setup_separate`; M079: `setup_roles`, `setup_set_role` (per-strip role overrides); M081: `setup_show` (the
+//! show's songs so far, aggregated) and `setup_apply` with `show`. A child of [`super`] so it can use the engine thread's private state; the measuring itself is
 //! [`crate::setup`].
 //!
 //! `setup_compute` arms a bounded per-strip audio ring in the analysis thread ([`Meters::arm_capture`]), a job
@@ -52,7 +53,23 @@ pub(super) struct SetupCtl {
     captures: Vec<ChannelCapture>,
     /// A role override since `last` needs a new measurement (`setup_compute`) to take effect.
     roles_stale: bool,
+    /// M081: every song measured so far in this show (latest capture per reference label), for `setup_show`.
+    show: Vec<ShowEntry>,
+    /// Console + scene key the show's songs were measured on (another console starts a new show).
+    show_key: Option<String>,
 }
+
+/// One song of the daemon's show (M081): the reference it was compared with and the channels as measured.
+struct ShowEntry {
+    label: String,
+    stems: Option<mix_core::StemTargets>,
+    captures: Vec<ChannelCapture>,
+    notes: Vec<String>,
+    computed_unix: f64,
+}
+
+/// Most songs kept in a show (the oldest is dropped).
+const MAX_SHOW_SONGS: usize = 40;
 
 impl SetupCtl {
     pub(super) fn new(state_dir: &std::path::Path) -> Self {
@@ -65,6 +82,8 @@ impl SetupCtl {
             roles: RoleOverrideStore::load(state_dir),
             captures: Vec::new(),
             roles_stale: false,
+            show: Vec::new(),
+            show_key: None,
         }
     }
 }
@@ -226,6 +245,26 @@ impl Daemon {
             &roles,
             &cfg,
         )?;
+        let label = self
+            .target
+            .as_ref()
+            .map_or_else(|| "no reference".to_string(), |t| t.label.clone());
+        let key = self.setup_key();
+        if self.setup.show_key.as_deref() != Some(key.as_str()) {
+            self.setup.show.clear();
+            self.setup.show_key = Some(key);
+        }
+        self.setup.show.retain(|e| e.label != label);
+        self.setup.show.push(ShowEntry {
+            label,
+            stems: reference.clone(),
+            captures: caps.clone(),
+            notes: notes.clone(),
+            computed_unix: unix_now(),
+        });
+        if self.setup.show.len() > MAX_SHOW_SONGS {
+            self.setup.show.remove(0);
+        }
         self.setup.last = Some(Computed {
             report,
             computed_unix: unix_now(),
@@ -238,6 +277,87 @@ impl Daemon {
         self.setup.roles_stale = false;
         self.setup.last_gen = gen;
         Ok(())
+    }
+
+    /// The show report over the stored songs (`None` without songs): roles decided over the show
+    /// ([`setup::show_roles`]), then [`setup::assemble_show`].
+    fn setup_show_computed(&self) -> Result<Option<setup::ShowComputed>, String> {
+        if self.setup.show.is_empty() {
+            return Ok(None);
+        }
+        let console = self.console.as_ref().ok_or("connect a console first")?;
+        let roles = self.roles.roles(&console.role_key());
+        let mut caps: Vec<Vec<ChannelCapture>> =
+            self.setup.show.iter().map(|e| e.captures.clone()).collect();
+        setup::show_roles(self.kb, &mut caps, &self.setup.roles.get(&self.setup_key()));
+        let list: Vec<(String, Option<&mix_core::StemTargets>, &[ChannelCapture])> = self
+            .setup
+            .show
+            .iter()
+            .zip(&caps)
+            .map(|(e, c)| (e.label.clone(), e.stems.as_ref(), c.as_slice()))
+            .collect();
+        let cfg = SetupConfig {
+            scrutiny: self.scrutiny as f32,
+            ..Default::default()
+        };
+        let show = setup::assemble_show(
+            self.kb,
+            &list,
+            &*console.surface,
+            &self.policy,
+            &roles,
+            &cfg,
+        )?;
+        Ok(Some(setup::ShowComputed {
+            show,
+            computed_unix: unix_now(),
+            songs: self
+                .setup
+                .show
+                .iter()
+                .zip(&caps)
+                .map(|(e, c)| (e.label.clone(), setup::measured_roles(c), e.notes.clone()))
+                .collect(),
+            applied: self
+                .setup
+                .last
+                .as_ref()
+                .map(|l| l.applied.clone())
+                .unwrap_or_default(),
+        }))
+    }
+
+    /// `setup_show` (M081): the songs measured so far in this show and the show's report over them. `clear`
+    /// forgets every song first, `remove` one song (by its reference label).
+    pub(super) fn setup_show(
+        &mut self,
+        clear: bool,
+        remove: Option<&str>,
+    ) -> Result<Value, String> {
+        if clear {
+            self.setup.show.clear();
+        }
+        if let Some(l) = remove {
+            let n = self.setup.show.len();
+            self.setup.show.retain(|e| e.label != l);
+            if self.setup.show.len() == n {
+                return Err(format!("no song `{l}` in the show"));
+            }
+        }
+        let songs: Vec<Value> = self
+            .setup
+            .show
+            .iter()
+            .map(|e| {
+                json!({"label": e.label, "computed_unix": e.computed_unix, "channels": e.captures.len(),
+                    "stems": e.stems.is_some()})
+            })
+            .collect();
+        let report = self
+            .setup_show_computed()?
+            .map(|c| setup::show_json(&c, &self.setup_dismissed()));
+        Ok(json!({"key": self.setup.show_key, "songs": songs, "report": report}))
     }
 
     /// `setup_roles`: the roles of the last measurement and the stored overrides.
@@ -406,19 +526,33 @@ impl Daemon {
     /// Apply actuatable items. While autopilot runs the items are queued into the controller (closed loop: ramps,
     /// verification, keep/revert); otherwise (observe, suggest, loop stopped) each item is one actuator move,
     /// through the same remit + safety gate, ramps, journal and `undo`, because the click is the consent.
-    pub(super) fn setup_apply(&mut self, ids: Vec<String>, confirm: bool) -> Result<Value, String> {
-        let c = self
-            .setup
-            .last
-            .as_ref()
-            .ok_or("no setup report: run setup_compute first")?;
+    pub(super) fn setup_apply(
+        &mut self,
+        ids: Vec<String>,
+        confirm: bool,
+        show: bool,
+    ) -> Result<Value, String> {
+        // M081: `show` applies the show report's items (same ids, show-level values)
+        let report = if show {
+            self.setup_show_computed()?
+                .ok_or("no songs in the show: run setup_compute first")?
+                .show
+                .report
+        } else {
+            self.setup
+                .last
+                .as_ref()
+                .ok_or("no setup report: run setup_compute first")?
+                .report
+                .clone()
+        };
         if ids.is_empty() {
             return Err("no ids".into());
         }
         let mut skipped = Vec::new();
         let mut chosen: Vec<String> = Vec::new();
         for id in &ids {
-            match c.report.item(id).map(|i| &i.actuation) {
+            match report.item(id).map(|i| &i.actuation) {
                 None => skipped.push(json!({"id": id, "reason": "not in the current report"})),
                 Some(Actuation::Advisory { reason }) => {
                     skipped.push(json!({"id": id, "reason": format!("advisory: {reason}")}))
@@ -429,7 +563,7 @@ impl Daemon {
         let refs: Vec<&str> = chosen.iter().map(String::as_str).collect();
         let console = self.console.as_ref().ok_or("console disconnected")?;
         let roles = self.roles.roles(&console.role_key());
-        let moves = setup::apply_moves(&c.report, &refs, &*console.surface, &self.policy, &roles)?;
+        let moves = setup::apply_moves(&report, &refs, &*console.surface, &self.policy, &roles)?;
         if moves.is_empty() {
             return Err(format!(
                 "nothing to apply: {}",
