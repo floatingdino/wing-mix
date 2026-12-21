@@ -18,7 +18,8 @@ use mix_core::StemTargets;
 use mix_engine::control::remit_context;
 use mix_engine::plan::{ConsoleState, Remit};
 use mix_engine::setup::{
-    capture, report, CaptureTap, ChannelCapture, SetupConfig, SetupInput, SetupReport,
+    capture, report, show_report, AdviceKind, CaptureTap, ChannelCapture, SetupConfig, SetupInput,
+    SetupReport, ShowInput, ShowReport, ShowSong,
 };
 use mix_knowledge::KnowledgeBase;
 use mix_sim::{Multitrack, SimConfig, SimSurface, Track};
@@ -205,7 +206,7 @@ pub fn measure(
     // pass 2: measure each strip as its role
     let mut out = Vec::new();
     let m = kept.len().max(1) as f64;
-    for (k, ((i, name), c)) in kept.into_iter().zip(cls).enumerate() {
+    for (k, (((i, name), c), input)) in kept.into_iter().zip(cls).zip(inputs).enumerate() {
         progress(0.2 + 0.8 * k as f64 / m);
         let (id, a) = &audio[i];
         let role = c.source().map(|s| s.id().to_string());
@@ -222,6 +223,7 @@ pub fn measure(
             role_overridden: c.overridden,
             role_notes: c.notes.clone(),
             source: role,
+            descriptor: input.descriptor,
             tap,
             summary,
             wet: None,
@@ -248,6 +250,69 @@ pub fn measured_roles(caps: &[ChannelCapture]) -> Vec<Value> {
             })
         })
         .collect()
+}
+
+/// Two roles measure a capture the same way (same `mix_setup` instrument, or lead ↔ backing vocal): a change
+/// between them needs no new measurement.
+pub fn measures_same(a: &str, b: &str) -> bool {
+    use mix_setup::Instrument as I;
+    let (a, b) = (I::from_role(a), I::from_role(b));
+    let vocal = |i: I| matches!(i, I::LeadVocal | I::BackingVocal);
+    a == b || (vocal(a) && vocal(b))
+}
+
+/// Decide the roles again over a whole show (M081): every song's channels, as measured, classified together
+/// ([`Identifier::classify_shows`]: lead vs backing from every song's pitch cues pooled per strip). A role that
+/// changes the measurement (not [`measures_same`]) is left as measured, with a note. Captures without a
+/// descriptor (older measurements) keep their roles.
+pub fn show_roles(
+    kb: &'static KnowledgeBase,
+    songs: &mut [Vec<ChannelCapture>],
+    overrides: &RoleOverrides,
+) {
+    if songs.len() < 2 {
+        return;
+    }
+    let inputs: Vec<Vec<StripInput>> = songs
+        .iter()
+        .map(|caps| {
+            caps.iter()
+                .map(|c| {
+                    let mut s = StripInput::named(c.name.clone());
+                    s.id = Some(c.strip.clone());
+                    s.descriptor = c.descriptor.clone();
+                    s
+                })
+                .collect()
+        })
+        .collect();
+    let mut ident = Identifier::new(kb);
+    ident.load_overrides(overrides.clone());
+    let cls = ident.classify_shows(&inputs);
+    for (caps, cls) in songs.iter_mut().zip(cls) {
+        for (c, k) in caps.iter_mut().zip(cls) {
+            if c.descriptor.is_none() {
+                continue;
+            }
+            let role = k.source().map(|s| s.id().to_string());
+            let old = c.source.clone().unwrap_or_else(|| c.name.clone());
+            match &role {
+                Some(r) if *r != old && !measures_same(&old, r) => {
+                    c.role_notes.push(format!(
+                        "over the whole show this channel reads as {r}; measured as {old} in this song"
+                    ));
+                }
+                _ => {
+                    if role.is_some() {
+                        c.source = role.clone();
+                    }
+                    c.role_confidence = role.as_ref().map(|_| k.confidence());
+                    c.role_overridden = k.overridden;
+                    c.role_notes = k.notes.clone();
+                }
+            }
+        }
+    }
 }
 
 /// User-set channel roles per console + scene (`<state>/setup-roles.json`, M079): `{"<key>": {"input.28":
@@ -571,6 +636,15 @@ pub fn sim_console(
     names: &[String],
     scene: Option<&str>,
 ) -> Result<Arc<SimSurface>, String> {
+    sim_console_named(names, mt.sample_rate, scene)
+}
+
+/// [`sim_console`] from the channel names alone (one strip per name).
+pub fn sim_console_named(
+    names: &[String],
+    sample_rate: u32,
+    scene: Option<&str>,
+) -> Result<Arc<SimSurface>, String> {
     let snap = match scene {
         Some(p) if p.ends_with(".snap") => {
             Some(std::fs::read_to_string(p).map_err(|e| format!("{p}: {e}"))?)
@@ -578,8 +652,8 @@ pub fn sim_console(
         _ => None,
     };
     let sim = SimSurface::new(SimConfig {
-        channels: mt.tracks.len() as u8,
-        sample_rate: mt.sample_rate,
+        channels: names.len() as u8,
+        sample_rate,
         scene: snap,
         ..SimConfig::default()
     })?;
@@ -702,6 +776,255 @@ pub fn offline_report(
         applied: BTreeSet::new(),
     };
     Ok((chans, computed))
+}
+
+/// One song of an offline show: its reference's stems and the multitrack recorded while it played.
+pub struct OfflineSong {
+    pub label: String,
+    pub reference: Option<StemTargets>,
+    pub multitrack: PathBuf,
+}
+
+/// A computed show report (M081): the show's advice, each song's own report and the per-aspect spreads.
+#[derive(Clone, Debug)]
+pub struct ShowComputed {
+    pub show: ShowReport,
+    pub computed_unix: f64,
+    /// Per song: (label, measured roles, capture notes), in song order.
+    pub songs: Vec<(String, Vec<Value>, Vec<String>)>,
+    pub applied: BTreeSet<String>,
+}
+
+/// Console + remit + every song's stems and captures → the show report ([`show_report`]).
+pub fn assemble_show(
+    kb: &'static KnowledgeBase,
+    songs: &[(String, Option<&StemTargets>, &[ChannelCapture])],
+    surface: &dyn Surface,
+    policy: &Policy,
+    roles: &BTreeMap<StripId, Role>,
+    cfg: &SetupConfig,
+) -> Result<ShowReport, String> {
+    let state = ConsoleState::capture(surface).map_err(|e| format!("console state: {e}"))?;
+    let ctx = remit_context(policy, surface, roles).map_err(|e| format!("remit: {e}"))?;
+    let session = RemitSession::default();
+    let list: Vec<ShowSong<'_>> = songs
+        .iter()
+        .map(|(l, r, c)| ShowSong {
+            label: l,
+            reference: *r,
+            channels: c,
+        })
+        .collect();
+    Ok(show_report(
+        &ShowInput {
+            songs: &list,
+            state: &state,
+            remit: Remit {
+                policy,
+                ctx: &ctx,
+                session: &session,
+            },
+        },
+        kb,
+        cfg,
+    ))
+}
+
+/// Offline show report (M081, `setup-report` with several references): each song's multitrack measured as in
+/// [`offline_report`] (one recording in memory at a time), strips matched across songs by name (the first song's
+/// order, new names appended), the roles decided again over the whole show ([`show_roles`]), then
+/// [`assemble_show`]. Returns every song's measured channels and the show.
+pub fn offline_show_report(
+    kb: &'static KnowledgeBase,
+    songs: &[OfflineSong],
+    scene: Option<&str>,
+    scrutiny: f32,
+    roles: &[String],
+    mut progress: impl FnMut(usize, f64),
+) -> Result<(Vec<Vec<ChannelCapture>>, ShowComputed), String> {
+    let mut names: Vec<String> = Vec::new();
+    let mut sample_rate = 48_000;
+    let mut caps: Vec<Vec<ChannelCapture>> = Vec::new();
+    let mut notes: Vec<Vec<String>> = Vec::new();
+    let mut overrides = RoleOverrides::new();
+    for (si, song) in songs.iter().enumerate() {
+        let (mt, song_names) = load_multitrack(&song.multitrack)?;
+        sample_rate = mt.sample_rate;
+        let ids: Vec<StripId> = song_names
+            .iter()
+            .map(|n| {
+                let i = names.iter().position(|x| x == n).unwrap_or_else(|| {
+                    names.push(n.clone());
+                    names.len() - 1
+                });
+                StripId::new("input", i as u32 + 1)
+            })
+            .collect();
+        if names.len() > 40 {
+            return Err(format!(
+                "{} different channels over the show (at most 40)",
+                names.len()
+            ));
+        }
+        let strip_names: BTreeMap<StripId, String> = names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (StripId::new("input", i as u32 + 1), n.clone()))
+            .collect();
+        overrides = parse_role_args(roles, &strip_names)?;
+        let audio: Vec<(StripId, Vec<f32>)> = mt
+            .tracks
+            .into_iter()
+            .zip(ids)
+            .map(|(t, id)| (id, t.audio))
+            .collect();
+        let (c, n) = measure(
+            kb,
+            &audio,
+            &strip_names,
+            sample_rate,
+            CaptureTap::Input,
+            None,
+            &overrides,
+            |p| progress(si, p),
+        );
+        caps.push(c);
+        notes.push(n);
+    }
+    show_roles(kb, &mut caps, &overrides);
+    let sim = sim_console_named(&names, sample_rate, scene)?;
+    let surface: Arc<dyn Surface> = sim;
+    let policy = crate::daemon::default_policy_for("sim")?;
+    let cfg = SetupConfig {
+        scrutiny,
+        ..Default::default()
+    };
+    let list: Vec<(String, Option<&StemTargets>, &[ChannelCapture])> = songs
+        .iter()
+        .zip(&caps)
+        .map(|(s, c)| (s.label.clone(), s.reference.as_ref(), c.as_slice()))
+        .collect();
+    let show = assemble_show(kb, &list, &*surface, &policy, &BTreeMap::new(), &cfg)?;
+    let computed = ShowComputed {
+        show,
+        computed_unix: crate::status::unix_now(),
+        songs: songs
+            .iter()
+            .zip(&caps)
+            .zip(notes)
+            .map(|((s, c), n)| (s.label.clone(), measured_roles(c), n))
+            .collect(),
+        applied: BTreeSet::new(),
+    };
+    Ok((caps, computed))
+}
+
+/// The wire form of a show (`setup_show`, `setup-report --format json` with several references): the show's
+/// report as [`report_json`] (`channels`, `fx`, `notes`, `counts`, items marked dismissed/applied) plus `show:
+/// {songs: [{label, report}], spreads}` (each song's own report in the same form, and the per-aspect spreads).
+pub fn show_json(c: &ShowComputed, dismissed: &BTreeSet<String>) -> Value {
+    let own = Computed {
+        report: c.show.report.clone(),
+        computed_unix: c.computed_unix,
+        reference: Some(
+            c.songs
+                .iter()
+                .map(|s| s.0.as_str())
+                .collect::<Vec<_>>()
+                .join(" + "),
+        ),
+        measured: c.songs.first().map(|s| s.1.clone()).unwrap_or_default(),
+        notes: Vec::new(),
+        applied: c.applied.clone(),
+    };
+    let mut v = report_json(&own, dismissed);
+    let songs: Vec<Value> = c
+        .show
+        .songs
+        .iter()
+        .zip(&c.songs)
+        .map(|(r, (label, measured, notes))| {
+            let comp = Computed {
+                report: r.report.clone(),
+                computed_unix: c.computed_unix,
+                reference: Some(label.clone()),
+                measured: measured.clone(),
+                notes: notes.clone(),
+                applied: BTreeSet::new(),
+            };
+            json!({"label": label, "report": report_json(&comp, dismissed)})
+        })
+        .collect();
+    v["show"] = json!({"songs": songs, "spreads": c.show.spreads});
+    v
+}
+
+/// Markdown of a show: the show's advice ([`markdown`]) and a table of how each aspect varied over the songs.
+pub fn show_markdown(c: &ShowComputed) -> String {
+    use mix_engine::setup::Verdict;
+    let labels: Vec<&str> = c.songs.iter().map(|s| s.0.as_str()).collect();
+    let own = Computed {
+        report: c.show.report.clone(),
+        computed_unix: c.computed_unix,
+        reference: None,
+        measured: c.songs.first().map(|s| s.1.clone()).unwrap_or_default(),
+        notes: Vec::new(),
+        applied: c.applied.clone(),
+    };
+    let mut s = markdown(&own, &labels.join(" + "));
+    s.push_str(
+        "## Across the songs
+
+| Channel | Aspect | ",
+    );
+    for l in &labels {
+        s.push_str(&format!("{l} | "));
+    }
+    s.push_str("Show |\n|---|---|");
+    for _ in &labels {
+        s.push_str("---|");
+    }
+    s.push_str("---|\n");
+    for sp in &c.show.spreads {
+        let interesting = sp.verdict != Verdict::Advised
+            || sp.songs.iter().any(|v| !v.advised)
+            || matches!(
+                sp.kind,
+                AdviceKind::Trim
+                    | AdviceKind::DrumDamping
+                    | AdviceKind::DrumTuning
+                    | AdviceKind::Drive
+            );
+        if !interesting {
+            continue;
+        }
+        s.push_str(&format!("| {} | {} | ", sp.name, sp.aspect));
+        for l in &labels {
+            let cell = sp
+                .songs
+                .iter()
+                .find(|v| v.song == *l)
+                .map_or("-".to_string(), |v| {
+                    let num = |x: Option<f64>| x.map_or("-".to_string(), |x| format!("{x:.1}"));
+                    let arrow = match v.direction {
+                        1 => " ↑",
+                        -1 => " ↓",
+                        _ => "",
+                    };
+                    format!(
+                        "{}{}{arrow}{}",
+                        v.reference
+                            .map_or(String::new(), |r| format!("ref {} / ", num(Some(r)))),
+                        num(v.yours),
+                        if v.advised { " *" } else { "" }
+                    )
+                });
+            s.push_str(&format!("{cell} | "));
+        }
+        s.push_str(&format!("{:?} |\n", sp.verdict).to_lowercase());
+    }
+    s.push_str("\n`*`: the song's own report advised it; ↑/↓: the way that song alone points.\n");
+    s
 }
 
 /// Markdown rendering of a report (`wing-mix-cli setup-report --format md`).

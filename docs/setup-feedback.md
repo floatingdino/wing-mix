@@ -91,7 +91,7 @@ Thresholds below are at scrutiny 1.0; they scale with `SetupConfig::scrutiny` (M
 | Compressor | compression score (level-dependent crest), gain-reduction proxy, crest | score differs by > 0.25 | on/ratio/threshold | actuatable |
 | Compressor attack | transient-to-body ratio | > 3 dB | slower / faster attack | actuatable |
 | Gate (drums) | floor between hits, truncated tails | reference gated and yours bleeds ≥ 10 dB higher, or yours chopped where the reference rings | gate on/threshold/range/release | actuatable |
-| Drive | drive class (clean / edge / crunch / high-gain) and score | score differs by > 0.2; guitars and bass only (a bass DI only towards more drive) | more / less amp gain ("don't fix this with EQ") | advisory |
+| Drive | drive class (clean / edge / crunch / high-gain) and score (M081: harmonic slope of a single line −12..−4 dB/oct and frame crest 7..3 dB, mean; bass: slope only; see [Drive calibration](#drive-calibration-m081)) | score differs by > 0.2; guitars and bass only (a bass DI only towards more drive); both readings from a single line (chords / several parts: not compared, a note) | more / less amp gain ("don't fix this with EQ") | advisory |
 | Reverb | RT60, per-band RT60 (damping), pre-delay, direct-to-reverb | decay ratio > 1.3, pre-delay > 15 ms, damping > 1 octave, D/R > 3 dB (wet capture); not for kick and bass (kept dry) | FX slot decay / pre-delay / damping, send level; send on if a reverb is reachable but off | actuatable (FX params conditional in the default remit) |
 | Delay | time (as a note value), feedback, repeat HF loss | time > 3 % off the note at the live tempo, feedback > 15 %, filter | FX slot time / feedback / high cut | actuatable (conditional) |
 
@@ -109,6 +109,49 @@ Notes:
   channel wants, with a note.
 - Section-aware: a capture tagged with a section label is compared with the stem's dynamics in that section
   (e.g. chorus vocal compression).
+
+## Show-level advice (M081)
+
+One song is a poor basis for gain staging, damping or drive: a quiet song trims every channel up, one record's
+snare rings twice as long as the next one's, and per-song advice flips between songs. `mix_engine::setup::show_report`
+takes the songs of a show (each with its reference stems and its captures) and builds one report:
+
+| Aspect | Show value | Advised when |
+|---|---|---|
+| Trim | the channel's loudest song (highest active RMS; peaks the show's highest): gain staging for the loudest section | as per song, from those numbers; idle songs (only bleed) are left out and named |
+| Drum tuning | geometric median of the reference's and of your fundamentals over the songs that compared it (toms: each song's matched cluster, M082) | as per song; not when the songs' directions are opposed (a song more than half a threshold the other way) |
+| Drum damping | median ring time of the reference and of yours | as per song; not when opposed: a note `damping not advised for the show: the references disagree (ring 866 ms (A), 427 ms (B); yours 325–375 ms)` |
+| Drive | median score of the reference and of yours | as per song; not when opposed (a note) |
+| Low cut, EQ, compressor, gate, FX | the median song's item (by id) | at least half of the songs that compared it advise it and none advises the opposite direction; confidence × that share; else a note (`eq:low: not advised for the show, the songs disagree (...)`, `lowcut: only in A (1 of 3 songs that compared it)`) |
+
+Every song's own report stays in `ShowReport::songs`; `ShowReport::spreads` lists, per channel and aspect, each
+song's reference/your value and direction and the verdict (`advised`, `within`, `inconsistent`, `minority`). Ids are
+the per-song ids, so a dismissal holds for both. A show of one song is that song's report.
+
+The lead/backing vocal split is decided over the whole show (`mix_sources::resolve_show_vocal_roles`): each vocal
+channel's sung share and level are pooled over the songs (window-weighted pitch statistics, `PitchStats::pool`) and
+the split is decided once, so the lead does not move between songs because one song's harmony is louder. The notes
+say `over the whole show (N songs)`. Overrides still win.
+
+Where: daemon `setup_show` (every `setup_compute` adds its song, labelled by the loaded reference) and `setup_apply`
+with `show: true` (docs/control-protocol.md); CLI `setup-report A B C --multitrack a --multitrack b --multitrack c`.
+
+## Drive calibration (M081)
+
+`mix_setup::drive` (thresholds in its module doc) was calibrated on the live fixture (raw channels) and the
+separated reference stems, listening-free:
+
+- **Scored:** the harmonic slope of a single line (−12 dB/oct → 0, −4 → 1), only when ≥ 50 % of the active frames
+  are pitched (a strummed chord gives the pitch tracker a wrong harmonic series: it read as high gain), and the frame
+  crest (7 dB → 0, 3 → 1; not for a bass, whose fundamental-heavy waveform has a low crest whether driven or not).
+  Classes: < 0.2 clean, < 0.4 edge, < 0.65 crunch, else high gain. One cue only: confidence × 0.6.
+- **Measured, not scored:** odd/even (raw, and around the slope), sustain drop and spectral flatness: each reads
+  "driven" on clean real sources (sustain drop 0–7 dB everywhere, flatness of a room mic).
+- **Results:** the fixture's driven guitar (a modeler, −2..−3 dB/oct, 6 dB crest) 0.59–0.64 crunch; vocals
+  0.05–0.18, bass DI and amp 0–0.18, acoustic and keys 0 (clean); synthetic tanh plucks: gain 0 → 0.11, 6 → 0.36,
+  30 → 0.58. The separated guitar stems of the three records are chord beds (no single line): clean, `line: false`,
+  so drive is not compared against them (a note says so) instead of "less amp gain" from an uncalibrated score.
+- `SETUP_SUMMARY_VERSION` 4 (M082 took 3): cached reference profiles re-measure.
 
 ## Actuatable vs advisory
 
@@ -165,6 +208,8 @@ stem median is used as before.
   merge into one cluster; a kit with more toms than clusters leaves the extra tom uncompared (with a note). The
   reference records resolve one dominant (floor) tom plus one to three sparsely hit ones, so most per-tom items
   carry the cluster's (lower) confidence.
+- Show-level advice needs the songs measured against their own references; a show where a channel plays in only
+  one song gives that song's advice (with a note naming where it was idle).
 - WING delay FACTOR (note multiplier) is ignored: the TIME param is set directly.
 - Reverb decay ≈ RT60 is uncalibrated against the WING algorithms.
 - Live capture is from the strip taps (post-fader). Capturing through the solo bus (M062 sweep) and pre-processing

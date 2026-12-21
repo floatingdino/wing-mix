@@ -68,6 +68,41 @@ pub struct PitchStats {
 }
 
 impl PitchStats {
+    /// One strip's cues over several captures (the songs of a show, M081): shares, pitches and levels weighted by
+    /// each capture's windows. `None` when there is nothing to pool.
+    pub fn pool(stats: &[&PitchStats]) -> Option<PitchStats> {
+        let n: u32 = stats.iter().map(|p| p.windows).sum();
+        if n == 0 {
+            return stats.first().map(|p| (*p).clone());
+        }
+        let w = |f: &dyn Fn(&PitchStats) -> f32| {
+            stats.iter().map(|p| f(p) * p.windows as f32).sum::<f32>() / n as f32
+        };
+        // pitches only over the captures that had voiced frames
+        let voiced: Vec<&&PitchStats> = stats.iter().filter(|p| p.f0_p50_hz > 0.0).collect();
+        let nv: f32 = voiced.iter().map(|p| p.windows as f32).sum();
+        let wv = |f: &dyn Fn(&PitchStats) -> f32| {
+            if nv > 0.0 {
+                voiced.iter().map(|p| f(p) * p.windows as f32).sum::<f32>() / nv
+            } else {
+                0.0
+            }
+        };
+        Some(PitchStats {
+            voiced_fraction: w(&|p| p.voiced_fraction),
+            aperiodicity_p50: w(&|p| p.aperiodicity_p50),
+            f0_p10_hz: wv(&|p| p.f0_p10_hz),
+            f0_p50_hz: wv(&|p| p.f0_p50_hz),
+            f0_p90_hz: wv(&|p| p.f0_p90_hz),
+            active_fraction: w(&|p| p.active_fraction),
+            sung_fraction: w(&|p| p.sung_fraction),
+            level_p50_dbfs: w(&|p| p.level_p50_dbfs),
+            level_p90_dbfs: w(&|p| p.level_p90_dbfs),
+            level_p95_dbfs: w(&|p| p.level_p95_dbfs),
+            windows: n,
+        })
+    }
+
     /// Chords or noise rather than a single line: few voiced frames and a high median aperiodicity.
     pub fn polyphonic(&self) -> bool {
         self.windows >= 4 && self.voiced_fraction < 0.5 && self.aperiodicity_p50 > 0.2

@@ -546,6 +546,7 @@ fn chan(
         role_confidence: None,
         role_overridden: false,
         role_notes: Vec::new(),
+        descriptor: None,
     }
 }
 
@@ -1224,6 +1225,7 @@ fn with_drive(mut s: SetupSummary, class: &str, score: f32) -> SetupSummary {
         class: class.into(),
         score,
         confidence: 0.8,
+        line: true,
     });
     s
 }
@@ -2298,4 +2300,402 @@ fn role_confidence_gates_part_specific_advice() {
     );
     assert_eq!(stem_of(&r).stem, StemKind::LeadVocal);
     assert!(!r.notes.iter().any(|n| n.contains("inverted")));
+}
+
+// ------------------------------------------------------------------------------------------- show (M081)
+
+fn show(c: &Console, songs: &[(&str, Option<&StemTargets>, Vec<ChannelCapture>)]) -> ShowReport {
+    let s: Vec<ShowSong<'_>> = songs
+        .iter()
+        .map(|(l, t, ch)| ShowSong {
+            label: l,
+            reference: *t,
+            channels: ch,
+        })
+        .collect();
+    show_report(
+        &ShowInput {
+            songs: &s,
+            state: &c.state,
+            remit: c.remit(),
+        },
+        KnowledgeBase::embedded(),
+        &SetupConfig::default(),
+    )
+}
+
+fn spread<'a>(r: &'a ShowReport, aspect: &str) -> &'a AspectSpread {
+    r.spreads
+        .iter()
+        .find(|s| s.aspect == aspect)
+        .unwrap_or_else(|| panic!("no spread for {aspect}: {:#?}", r.spreads))
+}
+
+/// A kick reference ringing `ring` ms, and your kick ringing `yours` ms.
+fn ring_pair(ring: f32, yours: f32) -> (StemTargets, ChannelCapture) {
+    let mut r0 = kick(52.0);
+    r0.drum.as_mut().unwrap().ring_t60_ms = ring;
+    let mut y = r0.clone();
+    y.drum.as_mut().unwrap().ring_t60_ms = yours;
+    (
+        targets(vec![(StemKind::Kick, stem(r0))]),
+        chan(KICK, "Kick", "kick", CaptureTap::Processed, y),
+    )
+}
+
+#[test]
+fn show_damping_from_the_median_only_when_the_songs_agree() {
+    let c = console(&Knobs::default());
+    // M076 toms: every reference rings shorter (431 / 838 ms vs your 2.3 / 2.0 s): one "more damping" for the show
+    let (ta, ca) = ring_pair(431.0, 2300.0);
+    let (tb, cb) = ring_pair(838.0, 2032.0);
+    let r = show(
+        &c,
+        &[("A", Some(&ta), vec![ca]), ("B", Some(&tb), vec![cb])],
+    );
+    let d = items_of(&r.report, AdviceKind::DrumDamping);
+    assert_eq!(d.len(), 1, "{:#?}", r.report);
+    assert!(d[0].title.contains("more damping"), "{}", d[0].title);
+    assert!(d[0].detail.contains("median of 2 songs"), "{}", d[0].detail);
+    let sp = spread(&r, "drum.damping");
+    assert_eq!(sp.verdict, Verdict::Advised);
+    assert_eq!(
+        sp.songs.iter().map(|v| v.direction).collect::<Vec<_>>(),
+        [-1, -1]
+    );
+    assert!((sp.reference_median.unwrap() - 634.5).abs() < 1e-3);
+    // M076 snare: I Know's record rings 866 ms (2.7× yours: "less damping"), Holy's 420 ms (1.3×): the songs agree
+    // on the way but the show's median (643 vs 330 ms) is within 2×: no advice, where song A alone said "less"
+    let (ta, ca) = ring_pair(866.0, 325.0);
+    let (tb, cb) = ring_pair(420.0, 335.0);
+    let r = show(
+        &c,
+        &[("A", Some(&ta), vec![ca]), ("B", Some(&tb), vec![cb])],
+    );
+    assert_eq!(
+        items_of(&r.songs[0].report, AdviceKind::DrumDamping).len(),
+        1
+    );
+    assert!(items_of(&r.report, AdviceKind::DrumDamping).is_empty());
+    assert_eq!(spread(&r, "drum.damping").verdict, Verdict::Within);
+    // opposite directions: never averaged into advice, a note names the spread
+    let (ta, ca) = ring_pair(200.0, 600.0);
+    let (tb, cb) = ring_pair(1800.0, 600.0);
+    let r = show(
+        &c,
+        &[("A", Some(&ta), vec![ca]), ("B", Some(&tb), vec![cb])],
+    );
+    assert!(items_of(&r.report, AdviceKind::DrumDamping).is_empty());
+    assert_eq!(spread(&r, "drum.damping").verdict, Verdict::Inconsistent);
+    let ch = &r.report.channels[0];
+    assert!(
+        ch.notes.iter().any(|n| n.contains("damping not advised")
+            && n.contains("200 ms (A)")
+            && n.contains("1800 ms (B)")),
+        "{:?}",
+        ch.notes
+    );
+}
+
+#[test]
+fn show_tuning_from_the_median_pitch() {
+    let c = console(&Knobs::default());
+    let t = |f0: f32| targets(vec![(StemKind::Kick, stem(kick(f0)))]);
+    let (ta, tb, tc) = (t(47.0), t(50.0), t(62.0));
+    let y = || {
+        vec![chan(
+            KICK,
+            "Kick",
+            "kick",
+            CaptureTap::Processed,
+            kick(62.0),
+        )]
+    };
+    let r = show(
+        &c,
+        &[
+            ("A", Some(&ta), y()),
+            ("B", Some(&tb), y()),
+            ("C", Some(&tc), y()),
+        ],
+    );
+    let tu = items_of(&r.report, AdviceKind::DrumTuning);
+    assert_eq!(tu.len(), 1, "{:#?}", r.spreads);
+    assert!(tu[0].title.contains("tune down"), "{}", tu[0].title);
+    let sp = spread(&r, "drum.tuning");
+    // the median reference is B's
+    assert!((sp.reference_median.unwrap() - 50.0).abs() < 1.5, "{sp:?}");
+    // two of three songs point down, one matches: confidence × 2/3 of the median song's
+    let one = items_of(&r.songs[1].report, AdviceKind::DrumTuning)[0].confidence;
+    assert!(
+        tu[0].confidence <= one * 0.67 + 1e-3,
+        "{} vs {one}",
+        tu[0].confidence
+    );
+}
+
+#[test]
+fn show_trim_from_the_loudest_song() {
+    let c = console(&Knobs::default());
+    let v = |gain: f32| {
+        vec![chan(
+            VOX,
+            "Vox",
+            "lead_vocal",
+            CaptureTap::Input,
+            melodic("lead_vocal", gain),
+        )]
+    };
+    // quiet song says "trim up", the loud one "trim down": the show stages for the loud one
+    let r = show(&c, &[("quiet", None, v(0.05)), ("loud", None, v(4.0))]);
+    assert!(items_of(&r.songs[0].report, AdviceKind::Trim)[0]
+        .title
+        .contains("trim up"));
+    let tr = items_of(&r.report, AdviceKind::Trim);
+    assert_eq!(tr.len(), 1, "{:#?}", r.report);
+    assert!(
+        tr[0].title.contains("trim down") && tr[0].title.contains("loudest in loud"),
+        "{}",
+        tr[0].title
+    );
+    let sp = spread(&r, "trim");
+    assert_eq!(
+        sp.songs.iter().map(|s| s.direction).collect::<Vec<_>>(),
+        [1, -1]
+    );
+    assert_eq!(sp.verdict, Verdict::Advised);
+    // quiet song + nominal song: nothing (the per-song "trim up" was the quiet song's level)
+    let r = show(&c, &[("quiet", None, v(0.05)), ("nominal", None, v(0.9))]);
+    assert!(
+        items_of(&r.report, AdviceKind::Trim).is_empty(),
+        "{:#?}",
+        r.report
+    );
+    assert_eq!(spread(&r, "trim").verdict, Verdict::Within);
+    // idle in one song: staged from the other, no idle item
+    let r = show(&c, &[("idle", None, v(0.0005)), ("nominal", None, v(0.9))]);
+    assert!(
+        items_of(&r.report, AdviceKind::Trim).is_empty(),
+        "{:#?}",
+        r.report
+    );
+    let ch = &r.report.channels[0];
+    assert!(
+        ch.notes.iter().any(|n| n.contains("idle in idle")),
+        "{:?}",
+        ch.notes
+    );
+    // idle everywhere: the idle item
+    let r = show(&c, &[("a", None, v(0.0005)), ("b", None, v(0.0004))]);
+    let tr = items_of(&r.report, AdviceKind::Trim);
+    assert!(
+        tr.len() == 1 && tr[0].title.contains("barely any signal"),
+        "{tr:#?}"
+    );
+}
+
+#[test]
+fn show_items_need_half_of_the_songs_and_no_opposition() {
+    let base = melodic("lead_vocal", 0.3);
+    let mut refv = base.clone();
+    add_curve(
+        &mut refv,
+        &[Band::LowCut {
+            freq: 150.0,
+            slope: 24,
+        }],
+    );
+    let t = targets(vec![(StemKind::LeadVocal, stem(refv))]);
+    let mut rumble = base.clone();
+    add_curve(
+        &mut rumble,
+        &[Band::LowShelf {
+            freq: 120.0,
+            gain_db: 18.0,
+        }],
+    );
+    let c = console(&Knobs::default());
+    let v = |s: &SetupSummary| {
+        vec![chan(
+            VOX,
+            "Vox",
+            "lead_vocal",
+            CaptureTap::Processed,
+            s.clone(),
+        )]
+    };
+    // rumble in two of three songs: advised at 2/3 of its confidence
+    let r = show(
+        &c,
+        &[
+            ("A", Some(&t), v(&rumble)),
+            ("B", Some(&t), v(&rumble)),
+            ("C", Some(&t), v(&refv_of(&t))),
+        ],
+    );
+    let lc = items_of(&r.report, AdviceKind::LowCut);
+    assert_eq!(lc.len(), 1, "{:#?}", r.spreads);
+    let one = items_of(&r.songs[0].report, AdviceKind::LowCut)[0].confidence;
+    assert!((lc[0].confidence - one * 2.0 / 3.0).abs() < 1e-3);
+    assert!(
+        lc[0].detail.contains("2 of 3 songs (A, B)"),
+        "{}",
+        lc[0].detail
+    );
+    assert_eq!(lc[0].id, "setup:input.2:lowcut");
+    // in one of three: a note, no item
+    let r = show(
+        &c,
+        &[
+            ("A", Some(&t), v(&rumble)),
+            ("B", Some(&t), v(&refv_of(&t))),
+            ("C", Some(&t), v(&refv_of(&t))),
+        ],
+    );
+    assert!(items_of(&r.report, AdviceKind::LowCut).is_empty());
+    assert_eq!(spread(&r, "lowcut").verdict, Verdict::Minority);
+    assert!(r.report.channels[0]
+        .notes
+        .iter()
+        .any(|n| n.contains("lowcut: only in A")));
+}
+
+fn refv_of(t: &StemTargets) -> SetupSummary {
+    t.setup[&StemKind::LeadVocal].summary.clone()
+}
+
+#[test]
+fn show_drive_disagreement_is_a_note() {
+    let base = melodic("electric_guitar", 0.3);
+    let t = |class: &str, score: f32| {
+        targets(vec![(
+            StemKind::Guitar,
+            stem(with_drive(base.clone(), class, score)),
+        )])
+    };
+    let (ta, tb) = (t("clean", 0.05), t("high_gain", 0.9));
+    let y = || {
+        vec![chan(
+            GTR,
+            "Gtr",
+            "electric_guitar",
+            CaptureTap::Processed,
+            with_drive(base.clone(), "crunch", 0.5),
+        )]
+    };
+    let c = console(&Knobs::default());
+    let r = show(&c, &[("A", Some(&ta), y()), ("B", Some(&tb), y())]);
+    assert_eq!(items_of(&r.songs[0].report, AdviceKind::Drive).len(), 1);
+    assert_eq!(items_of(&r.songs[1].report, AdviceKind::Drive).len(), 1);
+    assert!(items_of(&r.report, AdviceKind::Drive).is_empty());
+    assert_eq!(spread(&r, "drive").verdict, Verdict::Inconsistent);
+    assert!(r.report.channels[0]
+        .notes
+        .iter()
+        .any(|n| n.contains("drive not advised")));
+    // both references cleaner: one "less amp gain" from the median
+    let (ta, tb) = (t("clean", 0.05), t("clean", 0.15));
+    let r = show(&c, &[("A", Some(&ta), y()), ("B", Some(&tb), y())]);
+    let d = items_of(&r.report, AdviceKind::Drive);
+    assert!(
+        d.len() == 1 && d[0].title.contains("less amp gain"),
+        "{d:#?}"
+    );
+    // a reference read from the crest alone (chords) is not compared: no drive spread for that song
+    let mut chords = with_drive(base.clone(), "high_gain", 0.9);
+    chords.drive.as_mut().unwrap().line = false;
+    let tc = targets(vec![(StemKind::Guitar, stem(chords))]);
+    let r = show(&c, &[("A", Some(&ta), y()), ("B", Some(&tc), y())]);
+    assert_eq!(spread(&r, "drive").songs.len(), 1);
+    assert_eq!(spread(&r, "drive").verdict, Verdict::Advised);
+}
+
+#[test]
+fn a_show_of_one_song_is_that_song() {
+    let c = console(&Knobs::default());
+    let (t, ch) = ring_pair(200.0, 600.0);
+    let mut y = melodic("lead_vocal", 0.05);
+    add_curve(
+        &mut y,
+        &[Band::LowShelf {
+            freq: 120.0,
+            gain_db: 18.0,
+        }],
+    );
+    let chans = vec![ch, chan(VOX, "Vox", "lead_vocal", CaptureTap::Input, y)];
+    let r = show(&c, &[("only", Some(&t), chans.clone())]);
+    let song = run(&c, Some(&t), &chans, &SetupConfig::default());
+    let ids = |r: &SetupReport| {
+        r.items()
+            .map(|i| (i.id.clone(), i.kind))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&r.report), ids(&song));
+    for (a, b) in r.report.items().zip(song.items()) {
+        assert!((a.confidence - b.confidence).abs() < 1e-5, "{a:#?} {b:#?}");
+    }
+}
+
+/// M081: a drive reading from the crest alone (a stem of strummed / layered parts) is not compared.
+#[test]
+fn drive_from_the_crest_alone_is_not_compared() {
+    let base = melodic("electric_guitar", 0.3);
+    let mut r = with_drive(base.clone(), "clean", 0.05);
+    r.drive.as_mut().unwrap().line = false;
+    let t = targets(vec![(StemKind::Guitar, stem(r))]);
+    let rep = run(
+        &console(&Knobs::default()),
+        Some(&t),
+        &[chan(
+            GTR,
+            "Gtr",
+            "electric_guitar",
+            CaptureTap::Processed,
+            with_drive(base, "crunch", 0.6),
+        )],
+        &SetupConfig::default(),
+    );
+    assert!(items_of(&rep, AdviceKind::Drive).is_empty());
+    assert!(rep.channels[0]
+        .notes
+        .iter()
+        .any(|n| n.contains("drive not compared") && n.contains("reference's reading")));
+}
+
+/// M081 × M082: in a show each song matches its own tom cluster; the show's tuning is the median of the matched
+/// pitches (not of the stems' medians), with the clusters' trust.
+#[test]
+fn show_tom_tuning_from_each_songs_matched_cluster() {
+    let kit = || {
+        vec![
+            tom_chan(6, "Tom 1", "tom_rack", 141.0),
+            tom_chan(8, "Tom 3", "tom_floor", 64.0),
+        ]
+    };
+    // both references: the floor tom's cluster ~71 Hz (stem medians 90 / 110 Hz: the median would say "tune up a lot")
+    let ta = targets(vec![(
+        StemKind::Toms,
+        toms_stem(90.0, &[(70.0, 170, 0.9), (150.0, 12, 0.8)]),
+    )]);
+    let tb = targets(vec![(
+        StemKind::Toms,
+        toms_stem(110.0, &[(72.0, 150, 0.9), (154.0, 10, 0.7)]),
+    )]);
+    let c = c_default();
+    let r = show(&c, &[("A", Some(&ta), kit()), ("B", Some(&tb), kit())]);
+    let sp = r
+        .spreads
+        .iter()
+        .find(|s| s.strip.to_string() == "input.8" && s.aspect == "drum.tuning")
+        .expect("floor tom tuning spread");
+    let refs: Vec<f64> = sp.songs.iter().filter_map(|v| v.reference).collect();
+    assert!(refs.iter().all(|f| (68.0..74.0).contains(f)), "{refs:?}");
+    let it = r
+        .report
+        .item("setup:input.8:drum.tuning")
+        .expect("floor tom tuning");
+    assert!(it.title.contains("tune up"), "{}", it.title);
+    let p = ref_pitch(&r.report, "input.8").unwrap();
+    assert!((p - 71.0).abs() < 1.5, "{p}");
+    assert!(it.detail.contains("matched"), "{}", it.detail);
 }

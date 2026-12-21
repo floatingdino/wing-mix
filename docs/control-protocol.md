@@ -87,7 +87,8 @@ nothing else happens.
 | `setup_compute` | `capture_s` (8; 2..30), `tempo_bpm`, `wait` (bool) | M075. `{"started":true,"capture_s"}` at once, or with `wait` the finished report (the `report` document of `setup_get`). Starts the setup-feedback job, see [Setup feedback](#setup-feedback). Needs a console and an input with strip taps (`input.N`). One job at a time. |
 | `setup_get` | | `{"state":"idle\|running\|done\|failed","stage","progress","error","stale","roles_stale","target","stems","stem_tree","report"}` |
 | `setup_dismiss` | `item` (an item id), `dismissed` (default true) | `{"item","dismissed","counts"}`; persisted per console + scene in `setup-dismissed.json`. `item` because `id` is the request id. |
-| `setup_apply` | `ids` (item ids), `confirm` (bool) | `{"queued":[ids],"applied":true,"path":"closed_loop\|direct","jobs","mode","skipped":[{id,reason}],"note"}`, or `{"applied":false,"needs_confirmation":[keys]}` when the items need remit confirmations and `confirm` is false. Advisory items are skipped (an error when nothing is applicable). |
+| `setup_show` | `clear` (bool), `remove` (a song label) | M081. `{"key","songs":[{label,computed_unix,channels,stems}],"report"}`: every `setup_compute` adds its song (labelled by the loaded reference; the same reference replaces its song; another console + scene starts a new show; at most 40 songs) and `report` is the show's report over them (`null` without songs), see [Setup feedback](#setup-feedback). `clear` forgets every song first, `remove` one (an unknown label is an error). |
+| `setup_apply` | `ids` (item ids), `confirm` (bool), `show` (bool, M081: the show report's items) | `{"queued":[ids],"applied":true,"path":"closed_loop\|direct","jobs","mode","skipped":[{id,reason}],"note"}`, or `{"applied":false,"needs_confirmation":[keys]}` when the items need remit confirmations and `confirm` is false. Advisory items are skipped (an error when nothing is applicable). |
 | `setup_roles` | | M079. `{"key","overrides":{"input.28":"keys_synth"},"measured":[{strip,name,role,confidence,confident,overridden,notes}],"roles_stale","role_ids":[..],"confident_at":0.5}`: the roles of the last measurement (`confident: false` = below the role gate, see docs/setup-feedback.md#channel-roles-m079) and the stored overrides. |
 | `setup_set_role` | `strip` (`input.28`), `role` (a mix-sources role id: `kick`, `snare_top`, `bass_di`, `keys_synth`, `piano`, `electric_guitar`, `lead_vocal`, `backing_vocal`...; `null` or `"auto"` = detect) | M079. `{"key","strip","role","previous","applies":"now\|next_compute"}`; persisted per console + scene in `setup-roles.json` and used by every later measurement. `applies: now`: the strip is in the last report and the new role measures the same way (same instrument, or lead ↔ backing vocal), so the report was re-assembled; `next_compute`: run `setup_compute` again (`setup_get.roles_stale` is true until then). Other channels' lead/backing split is decided again at the next measurement. `previous` undoes it. Needs a console; an unknown role is an error that lists the ids. |
 | `setup_separate` | `wait` | "Separate finely": re-loads the current reference **file** with stem separation (same reply as `load_reference`, plus `fine`). Without an installed stem profile it is an error whose text says how to install the fine profile. |
@@ -334,10 +335,22 @@ delay) with the reference's numbers next to yours.
   sidecar instead of the uv sidecar.
 - **CLI.** `wing-mix-cli setup-report <reference> --multitrack <dir|file.wav> [--scene <snap>] [--format md|json]`
   (see [CLI](#cli)) runs the same pipeline offline on a multitrack recording (`CaptureTap::Input`, pre-processing).
+- **Show (M081).** One song says little about gain staging, drum damping or drive: a quiet verse trims up, a
+  record's snare rings twice as long as the next one's. The daemon keeps every song measured so far (the captures'
+  summaries per reference label, no audio) and `setup_show` returns the show's report over them
+  (`mix_engine::setup::show_report`, docs/setup-feedback.md#show-level-advice-m081): the same document as
+  `setup_get.report` (ids unchanged, `counts`, `measured` decided over the whole show) plus
+  `show {songs:[{label, report}], spreads:[{strip, name, aspect, kind, unit, songs:[{song, reference, yours,
+  direction, advised}], reference_median, yours_median, verdict: advised|within|inconsistent|minority}]}`: each
+  song's own report and, per channel and aspect, the numbers behind the show's verdict. `setup_apply` with
+  `show: true` applies items of the show report. The lead/backing split is decided over the whole show
+  (`mix_sources::resolve_show_vocal_roles`): the measured roles in `report.measured` say `over the whole show (N
+  songs)` in their notes.
 
 Tests: `apps/wing-mixd/tests/setup_sim.rs` (coarse mock stems through the socket: stem tree, compute, dismiss,
 role overrides (`setup_roles`, `setup_set_role` now / next compute, persisted, cleared, used by the next compute),
-apply + undo, no-stems notes, install hint; the fine cascade variant is `#[ignore = "slow..."]`), unit tests in
+apply + undo, no-stems notes, install hint, the show (`setup_show`: one song per reference, remove, `show` apply
+without songs); the fine cascade variant is `#[ignore = "slow..."]`), unit tests in
 `setup.rs` and `analysis.rs`.
 
 ## Console RTA feed
@@ -374,6 +387,11 @@ says so on stderr with the install command and reports what it can); the multitr
 per file, named after the file) or one multichannel WAV, measured as recorded (pre-processing); `--scene` supplies the
 console state the advice is checked against (default: the factory scene). `md` is a readable report, `json` the same
 document as `setup_get.report`.
+
+Several references (M081): `setup-report A B C --multitrack dirA --multitrack dirB --multitrack dirC` (one
+`--multitrack` per reference, in order; the song label is the reference's file stem) measures each song and reports
+the show (the `setup_show` document; `md` adds an "Across the songs" table). `--measurements FILE` then writes
+`[{label, channels}]`; channels are matched across songs by strip name.
 
 `wing-mix-cli ctl [--state-dir DIR] <request>` sends one request to a running daemon (`ctl status`, `ctl STOP`,
 `ctl '{"cmd":"set_mode","mode":"observe"}'`); `ctl subscribe` prints its event stream.

@@ -185,6 +185,7 @@ fn mis_set_vocal_strip_is_flagged_with_the_right_direction() {
         role_confidence: None,
         role_overridden: false,
         role_notes: Vec::new(),
+        descriptor: None,
     }];
     let rep = report(
         &SetupInput {

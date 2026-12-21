@@ -166,6 +166,18 @@ pub enum Request {
         /// Give the remit confirmations the items need.
         #[serde(default)]
         confirm: bool,
+        /// M081: the items of the show report (`setup_show`) rather than the last song's.
+        #[serde(default)]
+        show: bool,
+    },
+    /// M081: the songs measured so far in this show and the show's setup report over them (whole-show trims,
+    /// the songs' median for tuning / damping / drive, other items where the songs agree). `clear`: forget every
+    /// song first; `remove`: forget one song (its reference label).
+    SetupShow {
+        #[serde(default)]
+        clear: bool,
+        #[serde(default)]
+        remove: Option<String>,
     },
     /// M075: re-load the current reference file with stem separation ("Separate finely"); when no stem profile
     /// is installed the reply says how to install it.
@@ -513,6 +525,35 @@ mod tests {
         );
         let back: Request = serde_json::from_value(serde_json::to_value(&r).unwrap()).unwrap();
         assert_eq!(back, r);
+        // M081 show: setup_show (clear / remove optional) and setup_apply with `show`
+        assert_eq!(
+            Request::parse_line(r#"{"cmd":"setup_show"}"#).unwrap().0,
+            Request::SetupShow {
+                clear: false,
+                remove: None
+            }
+        );
+        let (r, _) =
+            Request::parse_line(r#"{"cmd":"setup_show","remove":"Holy Forever"}"#).unwrap();
+        assert_eq!(
+            r,
+            Request::SetupShow {
+                clear: false,
+                remove: Some("Holy Forever".into())
+            }
+        );
+        let back: Request = serde_json::from_value(serde_json::to_value(&r).unwrap()).unwrap();
+        assert_eq!(back, r);
+        assert_eq!(
+            Request::parse_line(r#"{"cmd":"setup_apply","ids":["a"],"show":true}"#)
+                .unwrap()
+                .0,
+            Request::SetupApply {
+                ids: vec!["a".into()],
+                confirm: false,
+                show: true
+            }
+        );
         let (r, _) =
             Request::parse_line(r#"{"cmd":"setup_set_role","strip":"input.28","role":null}"#)
                 .unwrap();
