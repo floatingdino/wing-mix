@@ -1,9 +1,9 @@
 //! Real-multitrack regression (M076): the same drum kit, measured in two songs of the show, reads the same
 //! pitches. Uses the local, git-ignored fixtures (`WINGMIX_FIXTURES`); skips when they are absent.
 //!
-//! M076 numbers (these windows): kick 62.4 / 63.7 Hz, snare 173.0 / 174.6 Hz (168 / 139 Hz before the early snare
-//! window: the rack tom ringing in the snare mic), toms 136.2 / 136.7, 118.4 / 118.5 and 64.1 / 63.9 Hz in
-//! I Know That I Know / Holy Forever.
+//! M076 numbers (whole songs): kick 62.0 / 63.2 Hz, snare 173.6 / 177.7 Hz (147 / 168 Hz before the early snare
+//! window and the loud-hit filter: the toms ringing in the snare mic), toms 136.7 / 136.8, 120.5 / 120.3
+//! (181 Hz in Holy Forever with a p90 loud-hit reference: snare bleed) and 67.5 / 67.3 Hz.
 
 use mix_fixtures::Fixture;
 use mix_setup::drums;
@@ -19,8 +19,8 @@ const KIT: [(u32, Instrument, f32, f32); 5] = [
     (8, Instrument::FloorTom, 50.0, 130.0),
 ];
 
-/// Two full-band windows: I Know That I Know (verse 4) and Holy Forever (chorus 1).
-const WINDOWS: [(f64, f64); 2] = [(272.0, 45.0), (966.0, 45.0)];
+/// The two songs as matched in the multitrack: I Know That I Know and Holy Forever.
+const WINDOWS: [(f64, f64); 2] = [(165.0, 275.0), (825.0, 335.0)];
 
 fn pitches(fx: &Fixture, start: f64, dur: f64) -> Vec<f32> {
     let ex = fx.excerpt(start, dur).expect("excerpt");

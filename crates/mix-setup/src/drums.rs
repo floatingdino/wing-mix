@@ -36,7 +36,7 @@ fn body_window(i: Instrument) -> (f32, f32) {
     }
 }
 const NFFT: usize = 1 << 16;
-/// Hits counted for the pitch: within this of the p90 hit level (dB).
+/// Hits counted for the pitch: within this of the p98 hit level (dB).
 const LOUD_HITS_DB: f32 = 12.0;
 
 /// Per-hit tuning measurement.
@@ -309,11 +309,12 @@ pub fn analyse(
         ht.click_db = pow_db(band / total.max(1e-20));
         out.push(ht);
     }
-    // the pitch is the loud hits' (within LOUD_HITS_DB of the p90 hit level): quieter "hits" are ghost notes and
+    // the pitch is the loud hits' (within LOUD_HITS_DB of the p98 hit level): quieter "hits" are ghost notes and
     // other drums bleeding into the mic (M076: snare mic hits 20 dB down read 120-150 Hz, the toms; the loud
-    // ones 175-180 Hz, the snare)
+    // ones 175-180 Hz, the snare). p98, not p90: a rarely played tom's own hits can be under 10 % of what its
+    // mic picks up (Holy Forever: p90 read the snare bleed, 181 Hz, for a 120 Hz tom).
     let peaks: Vec<f32> = out.iter().map(|h| h.peak_db).collect();
-    let loud = crate::util::percentile(&peaks, 0.9) - LOUD_HITS_DB;
+    let loud = crate::util::percentile(&peaks, 0.98) - LOUD_HITS_DB;
     let f0s: Vec<f32> = out
         .iter()
         .filter(|h| h.peak_db >= loud)
@@ -525,6 +526,25 @@ mod tests {
         assert!(r.n_hits > r.n_pitched, "{} {}", r.n_hits, r.n_pitched);
         assert!(
             (r.fundamental_hz - 180.0).abs() < 6.0,
+            "{}",
+            r.fundamental_hz
+        );
+    }
+
+    /// M076 (Holy Forever, rack tom mic): the tom is played rarely, the snare bleeds in on every backbeat. The
+    /// loud-hit reference must be the tom's own hits, not the bleed's level.
+    #[test]
+    fn rare_tom_hits_set_the_pitch_over_frequent_bleed() {
+        let fs = 48000.0;
+        let tom = drum_track(&DrumSpec::tom(120.0), fs, 30.0, 6.0, 5);
+        let mut snare = drum_track(&DrumSpec::snare(180.0), fs, 30.0, 0.5, 6);
+        snare.rotate_right((0.25 * fs) as usize);
+        let x: Vec<f32> = tom.iter().zip(&snare).map(|(a, b)| a + 0.15 * b).collect();
+        let hits = detect(&x, fs, &OnsetParams::for_instrument(Instrument::Tom));
+        let r = analyse(&x, fs, Instrument::Tom, &hits, 1.0).expect("report");
+        assert!(r.n_hits >= 30, "{}", r.n_hits);
+        assert!(
+            (r.fundamental_hz - 120.0).abs() < 5.0,
             "{}",
             r.fundamental_hz
         );
