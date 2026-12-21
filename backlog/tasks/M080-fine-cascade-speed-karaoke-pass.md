@@ -2,7 +2,7 @@
 id: M080
 title: Fine cascade speed (karaoke pass)
 stage: S4
-status: review
+status: done
 owner: claude (sonnet)
 depends: [M076]
 branch: task/M080
