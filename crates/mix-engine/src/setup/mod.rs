@@ -467,6 +467,9 @@ impl Allowed {
     };
 }
 
+/// Match factor of a keys channel compared with the piano stem (M083): another instrument's stem stands in.
+pub(crate) const KEYS_PIANO_FACTOR: f32 = 0.8;
+
 /// The stem a channel is compared with, what it supports, and notes on the choice.
 pub(crate) fn match_stem<'t>(
     role: &str,
@@ -502,6 +505,29 @@ pub(crate) fn match_stem<'t>(
                 allowed,
             ))
         };
+    // M083: keys map to the rest-of-the-band stem, which is the unreliable one when the band has no other
+    // instrument to speak of (FOH I Know: confidence 0.17); the piano stem then stands in
+    if matches!(role, "keys_synth" | "keys") {
+        let ok = |k: StemKind| usable(k).is_some_and(|(_, c)| c >= cfg.min_stem_confidence);
+        if !ok(StemKind::OtherRest) && ok(StemKind::Piano) {
+            let c = usable(StemKind::OtherRest).map(|x| x.1);
+            notes.push(match c {
+                Some(c) => format!(
+                    "reference other/rest stem confidence {c:.2} is below {:.2}: compared with the piano stem \
+                     instead",
+                    cfg.min_stem_confidence
+                ),
+                None => "no other/rest reference stem: compared with the piano stem instead".into(),
+            });
+            return pick(
+                StemKind::Piano,
+                true,
+                KEYS_PIANO_FACTOR,
+                Allowed::ALL,
+                notes,
+            );
+        }
+    }
     if let Some(f) = fine {
         if t.setup.contains_key(&f) {
             // a stem below the confidence floor is not replaced by its noisier parent

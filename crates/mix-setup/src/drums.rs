@@ -596,6 +596,17 @@ pub fn analyse(
 /// minimises the total distance in semitones: a kit of three toms against a reference of four ends up on the three
 /// nearest, in order, not on the first three.
 pub fn match_toms(yours: &[f32], reference: &[f32]) -> Vec<Option<usize>> {
+    match_toms_weighted(yours, reference, &[])
+}
+
+/// Semitones of credit a cluster holding all of the reference's hits earns when it is matched (M083): a cluster
+/// with a small share of the hits cannot take a tom from a dominant one that is a little further away.
+pub const CLUSTER_SHARE_BONUS_ST: f32 = 6.0;
+
+/// [`match_toms`] weighted by the clusters' hit counts (`hits[k]` for `reference[k]`; empty = unweighted): each
+/// matched cluster earns [`CLUSTER_SHARE_BONUS_ST`] × its share of all the hits, so of the ways to leave a cluster
+/// out the sparse one goes (Holy Forever: a 10-hit 61 Hz cluster against the 111-hit 76 Hz one for the floor tom).
+pub fn match_toms_weighted(yours: &[f32], reference: &[f32], hits: &[usize]) -> Vec<Option<usize>> {
     let n = yours.len();
     let m = reference.len();
     let mut out = vec![None; n];
@@ -606,7 +617,19 @@ pub fn match_toms(yours: &[f32], reference: &[f32]) -> Vec<Option<usize>> {
     yi.sort_by(|&a, &b| yours[a].total_cmp(&yours[b]));
     let mut ri: Vec<usize> = (0..m).collect();
     ri.sort_by(|&a, &b| reference[a].total_cmp(&reference[b]));
-    let dist = |a: usize, b: usize| 12.0 * (yours[yi[a]] / reference[ri[b]]).log2().abs();
+    let total: usize = if hits.len() == m {
+        hits.iter().sum()
+    } else {
+        0
+    };
+    let dist = |a: usize, b: usize| {
+        let share = if total > 0 {
+            hits[ri[b]] as f32 / total as f32
+        } else {
+            0.0
+        };
+        12.0 * (yours[yi[a]] / reference[ri[b]]).log2().abs() - CLUSTER_SHARE_BONUS_ST * share
+    };
     // f[a][b]: best (matches, -cost) pairing yours[..a] with reference[..b] in order, leaving some unmatched
     let mut f = vec![vec![(0usize, 0.0f32); m + 1]; n + 1];
     let better = |x: (usize, f32), y: (usize, f32)| x.0 > y.0 || (x.0 == y.0 && x.1 < y.1);
@@ -938,5 +961,30 @@ mod tests {
         // nothing to match
         assert_eq!(match_toms(&[100.0], &[]), vec![None]);
         assert!(match_toms(&[], &[100.0]).is_empty());
+    }
+
+    /// M083 (Holy Forever): the floor tom (66 Hz) is nearer a sparse 61 Hz cluster than the dominant 76 Hz one;
+    /// weighted by hit counts it takes the dominant one, unweighted it keeps the nearest.
+    #[test]
+    fn a_sparse_cluster_does_not_take_a_tom_from_a_dominant_one() {
+        let kit = [140.0, 104.0, 66.0];
+        let reference = [61.0, 76.0, 104.0, 140.0];
+        assert_eq!(
+            match_toms(&kit, &reference),
+            vec![Some(3), Some(2), Some(0)]
+        );
+        let w = match_toms_weighted(&kit, &reference, &[10, 111, 40, 30]);
+        assert_eq!(w, vec![Some(3), Some(2), Some(1)]);
+        // comparable counts: the nearest still wins
+        let w = match_toms_weighted(&kit, &reference, &[60, 70, 40, 30]);
+        assert_eq!(w, vec![Some(3), Some(2), Some(0)]);
+        // weights never cost a match: as many toms matched as without them
+        let w = match_toms_weighted(&[136.7, 120.5, 67.5], &[67.8, 128.6], &[5, 200]);
+        assert_eq!(w.iter().flatten().count(), 2);
+        // a length mismatch is ignored
+        assert_eq!(
+            match_toms_weighted(&kit, &reference, &[1, 2]),
+            match_toms(&kit, &reference)
+        );
     }
 }

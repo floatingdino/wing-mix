@@ -641,6 +641,16 @@ fn tone(
             fc * 0.6
         }
         .clamp(range.0, range.1);
+        // M083: where the reference's low end is a separation artefact, never cut above the channel's own
+        // low corner plus a margin (nothing of the channel to remove up there)
+        let role = c.source.as_deref().unwrap_or(&c.name);
+        let own_corner = low_corner(&y0.ltas_db);
+        let reliable = low_band_trust(role);
+        let rec = match (reliable < 1.0, own_corner) {
+            (true, Some(own)) => rec.min((own * LOW_CUT_MARGIN).max(range.0)),
+            _ => rec,
+        };
+        let cf = cf * reliable;
         let ev = vec![
             Evidence::num(
                 "low corner",
@@ -894,6 +904,24 @@ pub(crate) fn low_cut_range(role: &str) -> (f32, f32) {
         (20.0, 250.0)
     }
 }
+
+/// A low cut never goes above the channel's own low corner times this (M083, 1/6 octave).
+pub(crate) const LOW_CUT_MARGIN: f32 = 1.122;
+
+/// How far the reference stem's band below 250 Hz is trusted for a role (1 = fully; M083). The karaoke pass that
+/// splits lead from backing vocals and the drum separation's snare stem hold almost nothing under 250 / 140 Hz
+/// (the other sources' low end went to their own stems), so their "low corner" sits where the artefact starts,
+/// not where the engineer's filter would.
+pub(crate) fn low_band_trust(role: &str) -> f32 {
+    let r = role.to_ascii_lowercase();
+    if r.contains("vocal") || r.contains("vox") || r.contains("snare") {
+        LOW_BAND_TRUST_SEPARATED
+    } else {
+        1.0
+    }
+}
+
+const LOW_BAND_TRUST_SEPARATED: f32 = 0.85;
 
 /// Low-cut corner (Hz) from the shape of your low-end excess over the reference (`ref_ltas`, `yours`; LTAS dB),
 /// `fc` the reference's low corner: your spectrum is level-matched to the reference over its body (from `fc`
