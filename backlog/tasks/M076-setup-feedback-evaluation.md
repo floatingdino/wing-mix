@@ -39,3 +39,6 @@ material). If weights are not installed, set `blocked` with the exact install co
   Test: `make check`, `make check-full`; real run: see "How to run" in the milestone doc.
   Follow-ups proposed: karaoke pass speed-up; per-tom matching (cluster the toms stem); regularised vocal EQ fit;
   low cut for a large sub excess; keys / backing-vocal classification; drive calibration; per-show trims.
+  Checks: `make check` green (3:54). `make check-full`: fmt + clippy green; the release `--include-ignored` run is
+  green except mix-llm `real_cli_smoke` (real `claude` CLI call, exits 1 in the agent sandbox; mix-llm untouched),
+  re-run with `--no-fail-fast --skip real_cli_smoke`: all green (28:45, the real-time e2e included).
