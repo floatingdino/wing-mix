@@ -2,10 +2,10 @@
 id: M081
 title: Cross-song stability of setup advice (trims, damping, drive)
 stage: S4
-status: todo
-owner: -
+status: in_progress
+owner: agent-M081
 depends: [M078, M079]
-branch: -
+branch: task/M081
 model: opus
 ---
 
@@ -24,3 +24,6 @@ I Know lead call flips when the excerpt start moves 4 s; ensemble.rs `classify_s
 
 ## Log
 - 2026-12-21 coordinator: created from M076 objections (docs/milestones/setup-feedback.md).
+- 2026-12-21 agent-M081: started. Plan: show-level aggregation in mix-engine (`setup::show`: per-song reports →
+  whole-show trims, median + spread with direction gating), whole-show lead/backing (pooled pitch cues), CLI
+  multi-reference `setup-report`, daemon `setup_show`, drive calibration on the fixture guitars/bass.
