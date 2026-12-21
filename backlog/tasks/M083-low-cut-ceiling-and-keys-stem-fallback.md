@@ -15,7 +15,9 @@ nothing below 250-315 Hz (a separation artefact, not the engineer's choice). Nev
 channel's own low corner plus a margin, and discount the reference's sub-250 Hz band by the stem's low-band
 reliability (vocals/backing stems from the karaoke pass). The snare low cut moved to its 120 Hz cap for the same
 reason; apply the same rule. Also (M079): keys roles map to the OtherRest stem, which can be unreliable (FOH I Know
-confidence 0.17), so 28/29 lose their comparison; fall back to the Piano stem (or the better-confidence of the two).
+confidence 0.17), so 28/29 lose their comparison; fall back to the Piano stem (or the better-confidence of the two). Also (M081): in Holy, M082's tom matching picks a
+10-hit 61 Hz cluster over the 111-hit 76 Hz one for the floor tom; weight the assignment by cluster hit share so a
+sparse cluster cannot take a tom from a dominant one (crates/mix-setup/src/drums.rs `match_toms`).
 
 ## Acceptance criteria
 - Unit tests; the fixture EQ test (apps/wing-mixd/tests/fixture_setup_eq.rs, WINGMIX_SETUP_RUNS) shows no vocal
