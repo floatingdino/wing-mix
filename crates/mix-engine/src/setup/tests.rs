@@ -1884,7 +1884,12 @@ fn snare_pitch_on_a_toms_is_not_compared() {
         drum(synth::DrumSpec::tom(136.0), "tom_rack"),
     );
     let c = c_default();
-    let alone = run(&c, Some(&t), &[snare.clone()], &SetupConfig::default());
+    let alone = run(
+        &c,
+        Some(&t),
+        std::slice::from_ref(&snare),
+        &SetupConfig::default(),
+    );
     assert!(
         alone
             .item("setup:input.5:drum.tuning")

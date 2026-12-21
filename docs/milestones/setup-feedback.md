@@ -1,0 +1,209 @@
+# Milestone M076: fine stems and setup feedback on the real fixtures
+
+The fine stem cascade (M074) and the setup report (docs/setup-feedback.md) run on real material: the three
+reference records in the local fixtures, and the show's 28-channel multitrack as "your" console. Numbers only: no
+audio, stems, spectra or lyrics are in the repo. Fixtures are local and git-ignored (fixtures/README.md).
+
+Measured on task/M076, 2026-12-21, release build, MacBook Pro M4 Max (128 GB), separation on MPS,
+audio-separator 0.49.1, profile `fine`.
+
+## How to run
+
+```sh
+# excerpt the multitrack section that matches a song (channel WAVs), e.g. Holy Forever
+WINGMIX_FIXTURES=/path/to/fixtures wing-mix-cli fixture excerpt --start 825 --dur 335 --out in-holy
+# drop channels 43 (empty), 52/53 (FOH L/R) and 55/56 (video mix) from in-holy, then:
+wing-mix-cli setup-report "fixtures/mixes/Holy Forever.m4a" --multitrack in-holy \
+  --state-dir STATE --cache-dir CACHE --format json --out holy.json --measurements holy.meas.json
+# against the FOH recording instead: sox channels 52 and 53 of the same section into foh-holy.wav, use it as the reference
+```
+
+`STATE/stems` is the installed sidecar (`tools/stems/install.sh --profile fine`). The first run per reference
+separates (cached under `STATE/stems-cache`), later runs only measure.
+
+| Run | Reference | Multitrack section (s) |
+|---|---|---|
+| I Know That I Know | record, 319 s | 165 + 275 |
+| Show me Your Face | record, 497 s | 1240 + 80 (drums, acoustic idle in this section) |
+| Holy Forever | record, 644 s | 825 + 335 |
+| FOH I Know | channels 52/53 of the section | 165 + 275 |
+| FOH Show | channels 52/53 of the section | 1240 + 80 |
+| FOH Holy | channels 52/53 of the section | 825 + 335 |
+
+23 input channels per run (03 kick … 40 VOX 3; 43, 52, 53, 55, 56 excluded).
+
+## Cascade time and memory
+
+Wall time per pass (from the cache's meta.json) and peak resident memory of the sidecar (sampled every 1 s).
+
+| Run | Audio (s) | Cascade (s) | root BS-Roformer-SW | drums MDX23C DrumSep | vocals karaoke | × realtime | Peak RSS (GB) |
+|---|---|---|---|---|---|---|---|
+| I Know That I Know | 319 | 356.8 | 68.6 | 29.3 | 259.0 | 1.12 | 3.96 |
+| Show me Your Face | 497 | 553.5 | 101.0 | 53.6 | 398.9 | 1.11 | 5.45 |
+| Holy Forever | 644 | 731.5 | 181.4 | 76.7 | 473.5 | 1.14 | 6.24 |
+| FOH I Know | 275 | 283.2 | 56.3 | 23.9 | 203.0 | 1.03 | 3.60 |
+| FOH Show | 80 | 70.6 | 24.8 | 8.8 | 37.1 | 0.88 | 2.07 |
+| FOH Holy | 335 | 381.3 | 91.5 | 38.4 | 251.3 | 1.14 | 4.45 |
+
+- The vocals pass (bs_roformer_karaoke_frazer_becruily, lead/backing) is 53–73 % of the cascade: segment 882000
+  samples with overlap 4, against root's 588800 / 2. Holy Forever (10:44) is over the 10-minute target.
+- Peak RSS grows with length: ~1.5 GB + ~7.4 MB per second of audio (2.07 GB at 80 s, 6.24 GB at 644 s).
+- The report after separation (cached stems, 23 channels, three runs in parallel): 32–136 s, CLI peak RSS
+  1.2–3.2 GB. Before M076 the CLI cloned the multitrack: 3.5 GB for I Know That I Know.
+
+## Drum fundamentals
+
+Your kit, the same drums in every song (multitrack channels, whole sections, after the M076 fixes):
+
+| Channel | I Know That I Know | Holy Forever | Show me Your Face |
+|---|---|---|---|
+| 03 Kick | 62.0 Hz | 63.2 Hz | idle (peak −55 dBFS) |
+| 04 Snare | 173.6 Hz | 177.7 Hz | idle (−51 dBFS) |
+| 06 Tom 1 | 136.7 Hz | 136.8 Hz | idle (−47 dBFS) |
+| 07 Tom 2 | 120.5 Hz | 120.3 Hz | idle (−49 dBFS) |
+| 08 Tom 3 (floor) | 67.5 Hz | 67.3 Hz | idle (−50 dBFS) |
+
+Same kit, same pitch: every channel within 0.4 semitone across the two songs (regression:
+`crates/mix-setup/tests/fixture_kit.rs`). The FOH mix's own stems agree: kick 62.1 / 62.3 Hz, snare 181.8 /
+180.5 Hz (I Know / Holy).
+
+Before M076: the snare read 139.5 / 138.3 Hz (the rack tom ringing in the snare mic); a 45 s window read 168 Hz in
+one song and 139 Hz in the other. Tom 2 read 181 Hz over the whole of Holy Forever with a p90 loud-hit reference
+(snare bleed).
+
+Reference stems (the records):
+
+| Record | Kick | Snare | Toms stem (median, mixes every tom) |
+|---|---|---|---|
+| I Know That I Know | 34.8 Hz (C#1, a sub layer: body peak 33–35 Hz after 40 ms) | 151.4 Hz | 70.0 Hz |
+| Show me Your Face | 44.3 Hz | 156.2 Hz | 63.6 Hz |
+| Holy Forever | 47.1 Hz | 160.2 Hz | 75.6 Hz |
+
+All in the instrument ranges. Before the prominence fix, ripple on a broad kick hump was read at the low edge of
+the range (35.9 Hz on a hump centred at 46 Hz, `broad_kick_hump_is_not_read_at_the_range_edge`); the 34.8 Hz
+reading that remains for I Know That I Know is a real sub layer (body peak at 33–35 Hz after 40 ms).
+
+Resulting advice: kick "tune down ~5 semitones or support 47 Hz with EQ" (Holy, 0.41), "10 semitones apart, too
+far to retune; a different drum or a layered reference" (I Know, 0.23). Snare "tune down ~2 semitones" in both
+(0.69 / 0.85); before the fixes it said "tune up 3–5 semitones" from the tom reading. Toms: no tuning items (the
+stem mixes every tom), "more damping" (ring 2.0–3.1 s against the reference's 0.43–0.84 s on the records, 0.79–1.33 s on FOH;
+confidence 0.20–0.40).
+
+## Lead / backing split
+
+Level relative to the mix, short-term windows (dB):
+
+| Run | Lead p50 | Lead p90 | Backing p50 | Backing p90 |
+|---|---|---|---|---|
+| I Know That I Know | −8.1 | −5.9 | −9.6 | −7.5 |
+| Show me Your Face | −5.5 | −2.2 | −31.4 | −16.0 |
+| Holy Forever | −7.7 | −3.7 | −11.5 | −4.6 |
+| FOH I Know | −5.7 | −3.5 | −14.3 | −10.7 |
+| FOH Show | −16.0 | −1.3 | −4.6 | −0.1 |
+| FOH Holy | −21.1 | −0.9 | −5.2 | −3.0 |
+
+Records: lead above backing, backing sparse in Show me Your Face (p50 −31: absent most of the time). FOH I Know
+is plausible. FOH Show and FOH Holy have the split inverted (backing p50 −5, lead −16 / −21): the live mix is three
+VOX channels of similar level with no single lead, and the karaoke model puts the blend in "backing". The setup
+report uses the vocal stems through stem quality only, so this does not turn into advice, but it should not be
+read as a lead level.
+
+## Stem quality (bleed dB / confidence)
+
+Time-resolved (M076): energy in (2.9 s window, ERB band) cells where the other stems together are 10 dB louder.
+The long-term metric it replaces gave I Know's toms, backing vocals, piano and cymbals confidence 0.00, bass 0.14
+and hi-hat 0.05; it called a part that plays only some of the time "bleed".
+
+| Stem | I Know | Show | Holy | FOH I Know | FOH Show | FOH Holy |
+|---|---|---|---|---|---|---|
+| Kick | −23 / 1.00 | −24 / 1.00 | −20 / 0.99 | −27 / 1.00 | absent | −31 / 1.00 |
+| Snare | −20 / 1.00 | −24 / 1.00 | −26 / 1.00 | −19 / 0.97 | absent | −16 / 0.78 |
+| Toms | −19 / 0.93 | −14 / 0.70 | −23 / 1.00 | −17 / 0.84 | absent | −11 / 0.55 |
+| Hi-hat | −10 / 0.48 | −10 / 0.43 | −6 / 0.29 | −11 / 0.54 | absent | −7 / 0.23 |
+| Cymbals | −6 / 0.28 | −21 / 1.00 | −8 / 0.41 | −10 / 0.50 | absent | −8 / 0.30 |
+| Bass | −14 / 0.68 | −13 / 0.67 | −20 / 1.00 | −14 / 0.69 | absent | −15 / 0.75 |
+| Guitar | −25 / 1.00 | −22 / 1.00 | −13 / 0.63 | −15 / 0.77 | −5 / 0.25 | −14 / 0.72 |
+| Piano | −5 / 0.27 | −10 / 0.51 | −17 / 0.84 | −26 / 1.00 | −23 / 1.00 | −28 / 1.00 |
+| Lead vocal | −31 / 1.00 | −47 / 1.00 | −30 / 1.00 | −36 / 1.00 | −16 / 0.82 | −16 / 0.81 |
+| Backing vocal | −14 / 0.72 | −5 / 0.23 | −10 / 0.50 | −9 / 0.47 | −26 / 1.00 | −26 / 1.00 |
+| Other (rest) | −14 / 0.70 | −15 / 0.74 | −16 / 0.81 | −3 / 0.17 | −15 / 0.75 | −14 / 0.72 |
+
+Hi-hat and cymbals are the leakiest stems everywhere (0.23–0.54, except Show's cymbals), then piano in I Know
+(0.27). Show's backing vocal
+(0.23) is sparse and quiet, not bleed in the p50 sense; the confidence still keeps its advice weak. Stems below 0.3
+are gated off by the report.
+
+## Report items
+
+| Run | Items | EQ | Low cut | Trim | Compressor | Reverb / delay | Drum tuning / damping | Gate | Median confidence |
+|---|---|---|---|---|---|---|---|---|---|
+| I Know That I Know | 75 | 47 | 7 | 7 | 3 | 5 / 0 | 2 / 4 | 0 | 0.70 |
+| Show me Your Face | 40 | 13 | 3 | 15 | 3 | 3 / 3 | 0 / 0 | 0 | 0.49 |
+| Holy Forever | 75 | 46 | 8 | 5 | 4 | 7 / 0 | 3 / 2 | 0 | 0.72 |
+| FOH I Know | 77 | 45 | 11 | 7 | 7 | 4 / 1 | 0 / 1 | 1 | 0.67 |
+| FOH Show | 29 | 14 | 0 | 15 | 0 | 0 / 0 | 0 / 0 | 0 | 0.66 |
+| FOH Holy | 62 | 42 | 5 | 5 | 3 | 4 / 1 | 0 / 2 | 0 | 0.47 |
+
+All items are advisory in an offline run (no console remit). Before M076 (same inputs): I Know 61, Show 44,
+Holy 75 items, including "trim up 66 dB" on a muted talkback, "tune the kick down 10 semitones", −17 dB EQ bells,
+stacked duplicate bells, drive "more distortion" on raw vocals and a clean bass DI, and kick reverb advice.
+
+Directions, checked against the material (fixtures/README.md has no per-song listening notes):
+
+| Advice | Runs | Plausible? |
+|---|---|---|
+| Vocals (VOX 1–3, 33): low cut at 84 Hz (I Know), 150 Hz (Holy), 189 Hz (Show); 9–20 dB more low end than the reference | all | yes: raw vocal mics against produced vocals |
+| Vocals: compressor on, ratio 3–4 (records), 6 (FOH) | all | yes: the raw channels have no dynamics in the factory scene |
+| Snare: low cut 84–94 Hz (13–16 dB more low end below 140–157 Hz) | all with drums | yes: kick and tom bleed in the snare mic |
+| Snare: tune down ~2 semitones (174 → 151 Hz, 178 → 160 Hz) | I Know, Holy | plausible: records have a lower, longer snare (ring 0.43–0.87 s vs 0.33–0.38 s) |
+| Toms: more damping | I Know, Holy, FOH | yes: 2.0–3.1 s ring on the floor and rack toms |
+| Kick: gate (the FOH kick is gated, floor 59 dB under the hits vs 46 dB) | FOH I Know | yes: the FOH engineer gates the kick |
+| Hi-hat: low cut 238–250 Hz (25–30 dB more below 0.4–1 kHz) | I Know, FOH I Know | yes |
+| Reverb on vocals / snare missing (the factory scene has no sends) | records | yes; kick and bass now get no space advice ("kept dry") |
+| Kick: "low cut at 20 Hz" for 24 dB more below 31 Hz | I Know | weak: see open issues |
+| Idle drums / acoustic in Show me Your Face: "barely any signal" note, no comparison | Show, FOH Show | yes (peaks −43 to −56 dBFS) |
+| Trim: up-trims stop 12 dB under full scale | all | yes; 7 of the 15 trim items in Show are the idle channels' advisory check |
+
+## Thresholds changed (with tests)
+
+| Where | Value | Was |
+|---|---|---|
+| Stem bleed | time-resolved, leak where siblings ≥ own + 10 dB per (window, ERB band); presence from p90 | long-term spectra |
+| Setup summary cache version | 2 | 1 |
+| Silent strip (offline report) | −60 dBFS peak | −80 dBFS |
+| Idle input (advisory note, confidence × 0.3, no comparison) | peak < −40 dBFS at the input tap | — |
+| Trim up | capped at −12 dBFS − true peak | uncapped |
+| Drum peak prominence | ≥ 3 dB over its flanks within ±1 octave | — |
+| Drum pitch hits | within 12 dB of the p98 hit level | every hit |
+| Snare body window | 20–120 ms after the peak | 40–340 ms |
+| Snare vs tom channel | within 50 cents: not compared | — |
+| Drum retune limit | 6 semitones (beyond: "shape with EQ", half confidence; toms beyond the stem median: not compared) | — |
+| EQ boost | ≤ +6 dB per band, peaks clamped too; same-sign peaks < ½ octave apart merged | peaks unclamped |
+| EQ comparability | > 12 dB RMS apart: note, no items; confidence × (6 / RMS), 0.25–1 | — |
+| Drive advice | electric guitar / bass only; bass DI only "more" | every role |
+| Space advice | not for kick and bass | every role |
+
+## Open issues
+
+- Vocal EQ fits on raw mics against produced vocals: opposing moves (−12 dB low shelf near 1 kHz plus +6 dB bells)
+  and a recurring −12 dB bell at 3–4 kHz. The comparability gate and the ±6 dB cap reduce it; a regularised fit
+  (fewer, smaller bands) is still needed.
+- Low cut for a large sub excess: the corner rule (0.6 × the band edge) gives "low cut at 20 Hz" for a 24 dB excess
+  below 31 Hz on the kick. It should cut higher, or advise a shelf.
+- Unnamed channels 28 and 29 classify as `bass_di` (likely keys); every VOX channel classifies as `lead_vocal`.
+  The FOH lead/backing split is inverted for a three-voice blend.
+- The drive metric is not calibrated on real material; drive advice is now limited to guitar and bass.
+- Trims vary ~10 dB between songs (per-song level, not gain staging); trims should come from the whole show.
+- Snare ring in the records varies 0.42–0.87 s; damping advice per song will flip-flop.
+- Cascade slower than realtime for full songs (1.03–1.14×; 0.88× only for the 80 s excerpt): the karaoke pass
+  dominates.
+
+## Proposed follow-ups
+
+1. Karaoke pass speed-up: overlap 2 / a smaller segment, measured against the lead/backing split above.
+2. Per-tom matching: cluster the toms stem's hits by pitch and match each tom channel to a cluster.
+3. Regularised EQ fit for vocals (penalise opposing shelves, cap band count by comparability).
+4. Low cut from the excess's slope, not only its band edge.
+5. mix-sources classification: keys on unnamed channels, backing vs lead from level and activity.
+6. Drive calibration on real guitars and bass.
+7. Trim advice from the whole show rather than per song.

@@ -38,7 +38,7 @@ Thresholds below are at scrutiny 1.0; they scale with `SetupConfig::scrutiny` (M
 
 | Kind | Measured | Flagged when | Suggested change | Actuation |
 |---|---|---|---|---|
-| Drum tuning | fundamental (Hz, note) from the hits | > 1 semitone (snare 1.5) apart; > 6 semitones: "too far to retune, shape with EQ" at half confidence (toms: not compared, the stem mixes every tom) | "tune up/down ~N semitones" | advisory |
+| Drum tuning | fundamental (Hz, note): median over the loud hits (within 12 dB of the p98 hit level; quieter ones are ghost notes and other drums' bleed); snare body 20–120 ms after the hit (later, the snare mic hears the toms ring) | > 1 semitone (snare 1.5) apart; > 6 semitones: "too far to retune, shape with EQ" at half confidence (toms: not compared, the stem mixes every tom); a snare reading within 50 cents of a tom channel's: not compared (sympathetic ring) | "tune up/down ~N semitones" | advisory |
 | Drum damping | ring time (T60 of the fundamental) | > 2× longer or shorter | more / less damping (or gate release) | advisory |
 | Trim | peak, true peak, active RMS at the input | > 3 dB from the preamp target (−18 dBFS average, peaks < −6 dBFS); trimming up stops at −12 dBFS peaks | `in/trim` (remit envelope: 6 dB per step) | actuatable |
 | Idle input | input peak < −40 dBFS (a source that did not play: bleed only) | always | "barely any signal: check the gain while it plays"; nothing else compared | advisory |

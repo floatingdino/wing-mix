@@ -2,7 +2,7 @@
 id: M076
 title: Evaluate fine stems + setup feedback on the real fixtures
 stage: S4
-status: in_progress
+status: review
 owner: agent-M076
 depends: [M074]
 branch: task/M076
@@ -24,3 +24,18 @@ material). If weights are not installed, set `blocked` with the exact install co
 ## Log
 - 2026-12-21 coordinator: blocked on the user approving the fine-cascade download (~1.34 GB weights + ~1 GB packages): `tools/stems/install.sh --profile fine --approved`.
 - 2026-12-21 agent-M076: fine cascade installed (profile fine); started evaluation on task/M076.
+- 2026-12-21 agent-M076: done, ready for review. Results: docs/milestones/setup-feedback.md (cascade 1.03-1.14x
+  realtime on MPS, karaoke pass 53-73 %; sidecar peak 2.1-6.2 GB; same kit within 0.4 semitone across songs).
+  Fixes (each with a regression test): time-resolved stem bleed (toms / backing / piano / cymbals no longer
+  confidence 0), drum peak prominence (kick ripple at the range edge), snare early body window + loud-hit pitch
+  (p98 - 12 dB) + snare-on-tom note (the toms ring in the snare mic), idle inputs (< -40 dBFS: note, no
+  comparison), silent strips -60 dBFS, trim-up headroom 12 dB, retune limit 6 semitones, EQ boost cap +6 dB
+  with peaks clamped and stacked bells merged, EQ comparability gate (> 12 dB RMS), drive only for guitar/bass,
+  no space advice for kick/bass, CLI no longer clones the multitrack (3.5 -> 2.2 GB) and gains --measurements.
+  Whole-song kit regression on the local fixtures: crates/mix-setup/tests/fixture_kit.rs (ignored, check-full).
+  Files: crates/mix-stems/src/provider.rs, crates/mix-setup/src/{drums,eqfit}.rs, crates/mix-engine/src/setup/
+  {mod,channel,tests}.rs, apps/wing-mixd/src/setup.rs, apps/wing-mix-cli/src/setup_cmd.rs, mix-core
+  (SETUP_SUMMARY_VERSION 2), docs/setup-feedback.md, docs/research/stems-fine.md, docs/milestones/setup-feedback.md.
+  Test: `make check`, `make check-full`; real run: see "How to run" in the milestone doc.
+  Follow-ups proposed: karaoke pass speed-up; per-tom matching (cluster the toms stem); regularised vocal EQ fit;
+  low cut for a large sub excess; keys / backing-vocal classification; drive calibration; per-show trims.
