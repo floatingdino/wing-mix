@@ -2,10 +2,10 @@
 id: M076
 title: Evaluate fine stems + setup feedback on the real fixtures
 stage: S4
-status: blocked
-owner: -
+status: in_progress
+owner: agent-M076
 depends: [M074]
-branch: -
+branch: task/M076
 model: opus
 ---
 
@@ -23,3 +23,4 @@ material). If weights are not installed, set `blocked` with the exact install co
 
 ## Log
 - 2026-12-21 coordinator: blocked on the user approving the fine-cascade download (~1.34 GB weights + ~1 GB packages): `tools/stems/install.sh --profile fine --approved`.
+- 2026-12-21 agent-M076: fine cascade installed (profile fine); started evaluation on task/M076.
