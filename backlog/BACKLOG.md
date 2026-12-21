@@ -98,3 +98,4 @@ Source of truth is each task file's header. `python3 tools/backlog.py --ready` l
 | M080 | Fine cascade speed (karaoke pass) | M076 | sonnet |
 | M081 | Cross-song stability of setup advice | M078, M079 | opus |
 | M082 | Per-tom matching (cluster toms stem) | M078 | sonnet |
+| M083 | Low-cut ceiling + keys stem fallback | M081 | sonnet |

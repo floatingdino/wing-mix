@@ -2,7 +2,7 @@
 id: M079
 title: Channel role classification for setup (keys, lead vs backing vocals)
 stage: S4
-status: review
+status: done
 owner: agent-M079
 depends: [M076]
 branch: task/M079
