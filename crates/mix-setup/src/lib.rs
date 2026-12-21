@@ -234,10 +234,11 @@ pub fn analyse(
         let dry = delay
             .as_ref()
             .map(|d| space::remove_delay(&x, sample_rate, d));
-        Some(drive::analyse(
+        Some(drive::analyse_for(
             dry.as_deref().unwrap_or(&x),
             sample_rate,
             bf,
+            instrument == Instrument::Bass,
         ))
     } else {
         None

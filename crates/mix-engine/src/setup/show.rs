@@ -938,13 +938,22 @@ fn show_drive(
     let med = |f: &dyn Fn(&(usize, &DriveSummary, &DriveSummary)) -> f32| {
         median(&pairs.iter().map(|p| f(p) as f64).collect::<Vec<_>>()).unwrap_or(0.0) as f32
     };
-    let summ = |score: f32, conf: f32| DriveSummary {
+    let summ = |score: f32, conf: f32, line: bool| DriveSummary {
         class: mix_setup::summary::drive_class_name(mix_setup::drive::class_of(score)).into(),
         score,
         confidence: conf,
+        line,
     };
-    let r_med = summ(med(&|p| p.1.score), med(&|p| p.1.confidence));
-    let y_med = summ(med(&|p| p.2.score), med(&|p| p.2.confidence));
+    let r_med = summ(
+        med(&|p| p.1.score),
+        med(&|p| p.1.confidence),
+        pairs.iter().all(|p| p.1.line),
+    );
+    let y_med = summ(
+        med(&|p| p.2.score),
+        med(&|p| p.2.confidence),
+        pairs.iter().all(|p| p.2.line),
+    );
     let mut c = rep_cap.clone();
     c.summary.drive = Some(y_med.clone());
     let mut st = rep_stem.clone();

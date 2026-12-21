@@ -1225,6 +1225,7 @@ fn with_drive(mut s: SetupSummary, class: &str, score: f32) -> SetupSummary {
         class: class.into(),
         score,
         confidence: 0.8,
+        line: true,
     });
     s
 }
@@ -2519,4 +2520,30 @@ fn a_show_of_one_song_is_that_song() {
     for (a, b) in r.report.items().zip(song.items()) {
         assert!((a.confidence - b.confidence).abs() < 1e-5, "{a:#?} {b:#?}");
     }
+}
+
+/// M081: a drive reading from the crest alone (a stem of strummed / layered parts) is not compared.
+#[test]
+fn drive_from_the_crest_alone_is_not_compared() {
+    let base = melodic("electric_guitar", 0.3);
+    let mut r = with_drive(base.clone(), "clean", 0.05);
+    r.drive.as_mut().unwrap().line = false;
+    let t = targets(vec![(StemKind::Guitar, stem(r))]);
+    let rep = run(
+        &console(&Knobs::default()),
+        Some(&t),
+        &[chan(
+            GTR,
+            "Gtr",
+            "electric_guitar",
+            CaptureTap::Processed,
+            with_drive(base, "crunch", 0.6),
+        )],
+        &SetupConfig::default(),
+    );
+    assert!(items_of(&rep, AdviceKind::Drive).is_empty());
+    assert!(rep.channels[0]
+        .notes
+        .iter()
+        .any(|n| n.contains("drive not compared") && n.contains("reference's reading")));
 }

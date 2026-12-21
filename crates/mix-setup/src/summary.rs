@@ -125,6 +125,7 @@ impl From<&SetupReport> for SetupSummary {
                 class: drive_class_name(d.class).into(),
                 score: d.score,
                 confidence: d.confidence,
+                line: d.line,
             }),
             reverb: r.reverb.as_ref().map(|v| ReverbSummary {
                 rt60_s: v.rt60_s,

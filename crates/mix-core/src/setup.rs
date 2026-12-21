@@ -9,7 +9,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Bump when a field or its meaning changes (stored reference summaries with another version are ignored).
-pub const SETUP_SUMMARY_VERSION: u32 = 2;
+pub const SETUP_SUMMARY_VERSION: u32 = 3;
 
 /// Gain staging of the source as captured (dBFS at the capture point).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -87,6 +87,10 @@ pub struct DriveSummary {
     /// 0 = clean .. 1 = saturated.
     pub score: f32,
     pub confidence: f32,
+    /// The reading includes the harmonic slope of a single line (M081); `false`: the frame crest only (chords, a
+    /// stem of several parts), which a dense or reverberant mix also raises, so it is not compared.
+    #[serde(default)]
+    pub line: bool,
 }
 
 /// Reverb on the source.

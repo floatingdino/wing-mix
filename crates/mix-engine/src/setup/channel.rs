@@ -1392,6 +1392,20 @@ pub(super) fn drive(
     if !matches!(inst, Instrument::ElectricGuitar | Instrument::Bass) {
         return;
     }
+    // M081: a reading without a single line's harmonic slope is the frame crest alone, which a stem of several
+    // strummed / layered parts with reverb keeps high whatever the amps do (the records' guitar stems: 9-10 dB)
+    if !r.line || !y.line {
+        adv.notes.push(format!(
+            "drive not compared: the {} reading has no single line to read the harmonics of (chords or several \
+             parts), only the crest",
+            match (r.line, y.line) {
+                (false, false) => "reference's and your",
+                (false, true) => "reference's",
+                _ => "your",
+            }
+        ));
+        return;
+    }
     let (rr, yr) = (class_rank(&r.class), class_rank(&y.class));
     if rr < 0 || yr < 0 || rr == yr || (r.score - y.score).abs() < th::DRIVE_SCORE {
         return;
