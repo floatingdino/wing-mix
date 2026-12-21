@@ -873,6 +873,63 @@ mod tests {
     }
 
     #[test]
+    fn role_args_resolve_names_numbers_and_ids() {
+        let names: BTreeMap<StripId, String> = [
+            (13, "28"),
+            (21, "38-VOX 1"),
+            (22, "39-VOX 2"),
+            (2, "04-Snare"),
+        ]
+        .into_iter()
+        .map(|(n, s)| (StripId::new("input", n), s.to_string()))
+        .collect();
+        let args: Vec<String> = [
+            "28=keys_synth",
+            "39-vox 2=lead_vocal",
+            "input.21=backing_vocal",
+            "2=snare_top",
+        ]
+        .map(String::from)
+        .to_vec();
+        let o = parse_role_args(&args, &names).unwrap();
+        // "28" is a strip *name* (the multitrack file), not strip number 28
+        assert_eq!(o[&StripId::new("input", 13)], SourceType::KeysSynth);
+        assert_eq!(o[&StripId::new("input", 22)], SourceType::LeadVocal);
+        assert_eq!(o[&StripId::new("input", 21)], SourceType::BackingVocal);
+        assert_eq!(o[&StripId::new("input", 2)], SourceType::SnareTop);
+        // `auto` clears an earlier one
+        let o = parse_role_args(&["28=kick".into(), "28=auto".into()], &names).unwrap();
+        assert!(o.is_empty());
+        for bad in ["28", "nope=kick", "28=kazoo", "99=kick"] {
+            assert!(parse_role_args(&[bad.into()], &names).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn role_overrides_persist_per_console_key() {
+        let d = std::env::temp_dir().join(format!("mixd-setup-roles-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let a = StripId::new("input", 28);
+        let mut s = RoleOverrideStore::load(&d);
+        assert_eq!(s.set("sim|default", &a, Some(SourceType::KeysSynth)), None);
+        assert_eq!(
+            s.set("sim|default", &a, Some(SourceType::Piano)),
+            Some(SourceType::KeysSynth)
+        );
+        let s2 = RoleOverrideStore::load(&d);
+        assert_eq!(s2.get("sim|default")[&a], SourceType::Piano);
+        assert!(s2.get("other").is_empty());
+        let mut s3 = s2;
+        assert_eq!(s3.set("sim|default", &a, None), Some(SourceType::Piano));
+        assert!(RoleOverrideStore::load(&d).get("sim|default").is_empty());
+        assert_eq!(parse_role(Some("auto")), Ok(None));
+        assert!(parse_role(Some("kazoo"))
+            .unwrap_err()
+            .contains("keys_synth"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn stems_info_says_how_to_install() {
         let d = std::env::temp_dir().join(format!("mixd-setup-stems-{}", std::process::id()));
         std::fs::create_dir_all(d.join("stems")).unwrap();

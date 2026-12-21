@@ -94,6 +94,10 @@ struct SetupView: View {
                     Label("The reference changed since this report: measure again.", systemImage: "arrow.triangle.2.circlepath")
                         .font(.callout).foregroundStyle(.orange)
                 }
+                if model.setup?.rolesStale == true {
+                    Label("A channel role changed in a way that needs a new measurement: measure again.", systemImage: "arrow.triangle.2.circlepath")
+                        .font(.callout).foregroundStyle(.orange)
+                }
                 if !model.lastSetupApply.isEmpty { Text(model.lastSetupApply).font(.callout).foregroundStyle(.green) }
                 Text("Each channel needs its own tap (an input with input.N taps: the embedded simulator has them). With the loop in autopilot, applied items run through the closed loop and are kept only if the mix does not get worse; otherwise each item is one ramped move that Undo reverts.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -224,7 +228,19 @@ struct ChannelCard: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(channel.name).font(.title3.bold())
-                    Text(channel.roleText).font(.callout).foregroundStyle(.secondary)
+                    let measured = model.setup?.report?.measured(channel.strip)
+                    Menu(SetupLogic.roleLabel(channel, measured)) {
+                        Button("Detect automatically") { Task { await model.setSetupRole(channel.strip, nil) } }
+                        Divider()
+                        ForEach(SetupLogic.roleChoices, id: \.self) { r in
+                            Button(r.replacingOccurrences(of: "_", with: " ")) {
+                                Task { await model.setSetupRole(channel.strip, r) }
+                            }
+                        }
+                    }
+                    .menuStyle(.borderlessButton).fixedSize().font(.callout)
+                    .foregroundStyle(measured?.confident == false ? Color.orange : Color.secondary)
+                    .help("The role picks the reference stem this channel is compared with. Set it if it is wrong.")
                     Spacer()
                     if let m = channel.stem {
                         Label("\(m.label)  \(Int((m.stemConfidence * 100).rounded()))%", systemImage: "scissors")

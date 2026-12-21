@@ -587,6 +587,22 @@ let daemonExists = FileManager.default.isExecutableFile(atPath: daemonBinary.pat
         #expect(SetupLogic.confirmationKeys(SetupLogic.appliable(r.channels[1])) == ["rule.lowcut"])
     }
 
+    @Test func `role picker label and set_role arguments`() throws {
+        let r = try #require(try state().report)
+        let kick = r.channels[0], vox = r.channels[1]
+        #expect(SetupLogic.roleLabel(kick, r.measured(kick.strip)) == "kick")
+        #expect(SetupLogic.roleLabel(vox, r.measured(vox.strip)) == "lead vocal (40% sure)")
+        var set = try #require(r.measured(vox.strip))
+        set.overridden = true
+        #expect(SetupLogic.roleLabel(vox, set) == "lead vocal (set)")
+        #expect(r.measured(vox.strip)?.notes == ["lead or backing unclear"])
+        #expect(ControlClient.requestLine("setup_set_role", SetupLogic.setRoleArgs(strip: "input.28", role: "keys_synth"))
+            == #"{"cmd":"setup_set_role","role":"keys_synth","strip":"input.28"}"#)
+        #expect(ControlClient.requestLine("setup_set_role", SetupLogic.setRoleArgs(strip: "input.28", role: nil))
+            == #"{"cmd":"setup_set_role","role":null,"strip":"input.28"}"#)
+        #expect(SetupLogic.roleChoices.contains("keys_synth") && SetupLogic.roleChoices.contains("backing_vocal"))
+    }
+
     @Test func `separate finely explains the install unless the fine profile is there`() throws {
         let cmd = "tools/stems/install.sh --profile fine --approved"
         #expect(SetupLogic.separateAdvice(try state().stems) == .run)
