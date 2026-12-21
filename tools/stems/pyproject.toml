@@ -26,6 +26,10 @@ umx = [
 # Fine cascade (M072): python-audio-separator (MIT) runs the Roformer / MDX23C / Demucs models of cascades.json.
 fine = [
     "audio-separator[cpu]==0.49.1",
+    # 0.49.1 imports audioread (uvr_lib_v5.spec_utils) without declaring it.
+    "audioread>=3.0",
+    # Stale venvs keep numpy 1.x, which breaks current scipy (np.long); audio-separator itself needs numpy 2.
+    "numpy>=2",
 ]
 
 [tool.uv]
