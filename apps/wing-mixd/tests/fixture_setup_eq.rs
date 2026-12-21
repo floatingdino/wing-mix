@@ -143,6 +143,12 @@ fn vocal_eq_and_kick_low_cut_on_the_real_fixtures() {
             "== {tag}: {} items, {n_eq} EQ, {n_lc} low cut",
             rep.items().count()
         );
+        // per run: vocal EQ items, opposing pairs (shelf + bell / any), bells ≤ −10 dB at 2-5 kHz, deepest vocal
+        // cut, vocal low-cut range, kick low cut
+        let (mut v_items, mut opp_sb, mut opp_any, mut presence) = (0, 0, 0, 0);
+        let mut deepest = 0.0f32;
+        let mut v_lc: Vec<f32> = Vec::new();
+        let mut k_lc: Vec<f32> = Vec::new();
         for c in &chans {
             let role = c.source.as_deref().unwrap_or("");
             let vocal = role.contains("vocal");
@@ -157,6 +163,25 @@ fn vocal_eq_and_kick_low_cut_on_the_real_fixtures() {
             }
             if vocal {
                 let b = bands_of(&rep, &c.strip);
+                v_items += b.len();
+                for (band, _) in &b {
+                    if let Band::Peak { freq, gain_db, .. } = band {
+                        if (2000.0..=5000.0).contains(freq) && *gain_db <= -10.0 {
+                            presence += 1;
+                        }
+                    }
+                    if let Band::Peak { gain_db, .. }
+                    | Band::LowShelf { gain_db, .. }
+                    | Band::HighShelf { gain_db, .. } = band
+                    {
+                        deepest = deepest.min(*gain_db);
+                    }
+                }
+                v_lc.extend(
+                    rep.items()
+                        .filter(|i| i.strip == c.strip && i.kind == AdviceKind::LowCut)
+                        .filter_map(|i| low_cut_hz(&i.title)),
+                );
                 for x in 0..b.len() {
                     for y in x + 1..b.len() {
                         let shelf_bell = matches!(
@@ -170,7 +195,11 @@ fn vocal_eq_and_kick_low_cut_on_the_real_fixtures() {
                             )
                         );
                         let ov = opposing_overlap_db(&b[x].0, &b[y].0, 48_000.0);
+                        if ov > 2.0 {
+                            opp_any += 1;
+                        }
                         if shelf_bell && ov > 2.0 {
+                            opp_sb += 1;
                             failures.push(format!(
                                 "{tag} {}: opposing pair ({ov:.1} dB): `{}` / `{}`",
                                 c.name, b[x].1, b[y].1
@@ -179,18 +208,37 @@ fn vocal_eq_and_kick_low_cut_on_the_real_fixtures() {
                     }
                 }
             }
-            if kick && tag.starts_with("ref-") {
+            if kick {
                 for i in rep
                     .items()
                     .filter(|i| i.strip == c.strip && i.kind == AdviceKind::LowCut)
                 {
-                    match low_cut_hz(&i.title) {
-                        Some(f) if f >= 30.0 => {}
+                    let f = low_cut_hz(&i.title);
+                    k_lc.extend(f);
+                    match f {
+                        Some(f) if f >= 30.0 || !tag.starts_with("ref-") => {}
                         f => failures.push(format!("{tag} kick low cut {f:?}: {}", i.title)),
                     }
                 }
             }
         }
+        let range = |v: &[f32]| {
+            if v.is_empty() {
+                "-".to_string()
+            } else {
+                let lo = v.iter().cloned().fold(f32::MAX, f32::min);
+                let hi = v.iter().cloned().fold(f32::MIN, f32::max);
+                format!("{lo:.0}-{hi:.0} Hz")
+            }
+        };
+        eprintln!(
+            "SUMMARY {tag}: items {} | EQ {n_eq} | vocal EQ {v_items} | opposing shelf+bell {opp_sb} (any {opp_any}) | \
+             bells <= -10 dB at 2-5 kHz {presence} | deepest vocal band {deepest:.1} dB | vocal low cut {} | kick low \
+             cut {}",
+            rep.items().count(),
+            range(&v_lc),
+            range(&k_lc)
+        );
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }
