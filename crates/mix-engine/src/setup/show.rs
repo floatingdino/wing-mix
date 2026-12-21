@@ -270,6 +270,7 @@ pub fn show_report(input: &ShowInput<'_>, kb: &KnowledgeBase, cfg: &SetupConfig)
         if let Some(rep) = rep {
             show_drums(
                 &ctx,
+                &ctx_for,
                 input,
                 &caps,
                 &advs,
@@ -594,8 +595,9 @@ fn song_stem<'a>(
 
 /// Drum tuning and damping from the songs' medians, gated on direction consistency.
 #[allow(clippy::too_many_arguments)]
-fn show_drums(
+fn show_drums<'c>(
     ctx: &Ctx<'_>,
+    ctx_for: &dyn Fn(usize) -> Ctx<'c>,
     input: &ShowInput<'_>,
     caps: &[Option<&ChannelCapture>],
     advs: &[Option<&ChannelAdvice>],
@@ -613,19 +615,37 @@ fn show_drums(
     if !inst.is_drum() {
         return;
     }
-    // (song, reference, yours, item present)
+    let toms = matches!(
+        inst,
+        mix_setup::Instrument::Tom | mix_setup::Instrument::FloorTom
+    );
+    // (song, reference, yours); a tom's reference pitch is that song's matched cluster (M082), `None` when the
+    // song's reference resolves no tom for it
     let mut pairs: Vec<(usize, &DrumSummary, &DrumSummary)> = Vec::new();
+    let mut tom_pitch: Vec<Option<(f32, f32)>> = Vec::new();
     for &i in compared {
         let (Some(c), Some(st)) = (caps[i], song_stem(input, advs, i)) else {
             continue;
         };
         if let (Some(r), Some(y)) = (&st.summary.drum, &c.summary.drum) {
             pairs.push((i, r, y));
+            tom_pitch.push(match input.songs[i].reference {
+                Some(t) if toms => match super::toms::reference(&ctx_for(i), c, t, r) {
+                    super::toms::TomRef::Cluster { tom, .. } => {
+                        Some((tom.fundamental_hz, tom.confidence))
+                    }
+                    super::toms::TomRef::Unmatched { .. } => None,
+                    super::toms::TomRef::Stem => Some((r.fundamental_hz, 0.0)),
+                },
+                _ => Some((r.fundamental_hz, 0.0)),
+            });
         }
     }
     if pairs.is_empty() {
         return;
     }
+    // the reference pitch each song compared with
+    let ref_f0 = |k: usize| tom_pitch[k].map_or(0.0, |p| p.0);
     let has =
         |i: usize, k: AdviceKind| advs[i].is_some_and(|a| a.items.iter().any(|x| x.kind == k));
     let factor = adv.stem.as_ref().map_or(1.0, |m| m.factor);
@@ -637,10 +657,17 @@ fn show_drums(
                 .any(|n| n.contains("tuning not compared") || n.contains("to compare its tuning"))
         })
     };
-    let tune: Vec<&(usize, &DrumSummary, &DrumSummary)> = pairs
+    let tune: Vec<(usize, &(usize, &DrumSummary, &DrumSummary))> = pairs
         .iter()
-        .filter(|(i, r, y)| !suppressed(*i) && r.fundamental_hz > 0.0 && y.fundamental_hz > 0.0)
+        .enumerate()
+        .filter(|(k, (i, _, y))| !suppressed(*i) && ref_f0(*k) > 0.0 && y.fundamental_hz > 0.0)
         .collect();
+    let tune_f0: Vec<f32> = tune.iter().map(|(k, _)| ref_f0(*k)).collect();
+    let clustered: Vec<f64> = tune
+        .iter()
+        .filter_map(|(k, _)| tom_pitch[*k].filter(|p| p.1 > 0.0).map(|p| p.1 as f64))
+        .collect();
+    let tune: Vec<&(usize, &DrumSummary, &DrumSummary)> = tune.into_iter().map(|t| t.1).collect();
     if !tune.is_empty() {
         let lim = if inst == mix_setup::Instrument::Snare {
             th::TUNE_SNARE_ST
@@ -649,17 +676,13 @@ fn show_drums(
         } * s;
         let st: Vec<f64> = tune
             .iter()
-            .map(|(_, r, y)| 12.0 * (r.fundamental_hz as f64 / y.fundamental_hz as f64).log2())
+            .zip(&tune_f0)
+            .map(|((_, _, y), rf)| 12.0 * (*rf as f64 / y.fundamental_hz as f64).log2())
             .collect();
         let dirs: Vec<i8> = st.iter().map(|x| dir(*x, lim as f64 / 2.0)).collect();
-        let lr = median(
-            &tune
-                .iter()
-                .map(|(_, r, _)| (r.fundamental_hz as f64).ln())
-                .collect::<Vec<_>>(),
-        )
-        .map(f64::exp)
-        .unwrap_or(0.0) as f32;
+        let lr = median(&tune_f0.iter().map(|f| (*f as f64).ln()).collect::<Vec<_>>())
+            .map(f64::exp)
+            .unwrap_or(0.0) as f32;
         let ly = median(
             &tune
                 .iter()
@@ -670,11 +693,27 @@ fn show_drums(
         .unwrap_or(0.0) as f32;
         let r_med = with_f0(tune[0].1, lr, tune.iter().map(|t| t.1));
         let y_med = with_f0(tune[0].2, ly, tune.iter().map(|t| t.2));
-        let items = rebuild_drum(ctx, rep_cap, rep_stem, &r_med, &y_med, factor, adv);
+        // toms: each song already chose its tom; the rebuild compares with the median pitch as is (the stem path,
+        // factor 0.6) and gets the matched-cluster trust back (0.85 × the clusters' median confidence)
+        let f = match median(&clustered) {
+            Some(c) if toms => factor * 0.85 / 0.6 * c as f32,
+            _ => factor,
+        };
+        let mut items = rebuild_drum(ctx, rep_cap, rep_stem, &r_med, &y_med, f, adv, true);
+        if toms {
+            for i in &mut items {
+                if i.kind == AdviceKind::DrumTuning && !clustered.is_empty() {
+                    i.detail = "compared with the reference tom matched to this tom in each song (the toms stem's \
+                                pitch clusters, matched by pitch order): the median over the songs"
+                        .into();
+                }
+            }
+        }
         let item = items.into_iter().find(|i| i.kind == AdviceKind::DrumTuning);
         let values: Vec<(String, f64)> = tune
             .iter()
-            .map(|(i, r, _)| (labels[*i].to_string(), r.fundamental_hz as f64))
+            .zip(&tune_f0)
+            .map(|((i, _, _), rf)| (labels[*i].to_string(), *rf as f64))
             .collect();
         let verdict = finish(
             adv,
@@ -705,9 +744,10 @@ fn show_drums(
             songs: tune
                 .iter()
                 .zip(&dirs)
-                .map(|((i, r, y), d)| SongValue {
+                .zip(&tune_f0)
+                .map(|(((i, _, y), d), rf)| SongValue {
                     song: labels[*i].to_string(),
-                    reference: Some(r.fundamental_hz as f64),
+                    reference: Some(*rf as f64),
                     yours: Some(y.fundamental_hz as f64),
                     direction: *d,
                     advised: has(*i, AdviceKind::DrumTuning),
@@ -750,7 +790,7 @@ fn show_drums(
         let mut y_med = ring[0].2.clone();
         y_med.ring_t60_ms = ym;
         y_med.confidence = med_conf(ring.iter().map(|t| t.2));
-        let items = rebuild_drum(ctx, rep_cap, rep_stem, &r_med, &y_med, factor, adv);
+        let items = rebuild_drum(ctx, rep_cap, rep_stem, &r_med, &y_med, factor, adv, false);
         let item = items
             .into_iter()
             .find(|i| i.kind == AdviceKind::DrumDamping);
@@ -832,7 +872,9 @@ fn with_f0<'a>(
     o
 }
 
-/// The drum items [`channel::drum`] gives for these summaries (its notes are merged into `adv`).
+/// The drum items [`channel::drum`] gives for these summaries (with `notes`, its notes are merged into `adv`). The
+/// summaries are the show's medians: the reference's tom clusters are left out (each song matched its own).
+#[allow(clippy::too_many_arguments)]
 fn rebuild_drum(
     ctx: &Ctx<'_>,
     cap: &ChannelCapture,
@@ -841,17 +883,24 @@ fn rebuild_drum(
     y: &DrumSummary,
     factor: f32,
     adv: &mut ChannelAdvice,
+    notes: bool,
 ) -> Vec<AdviceItem> {
     let mut c = cap.clone();
     c.summary.drum = Some(y.clone());
     let mut st = stem.clone();
-    st.summary.drum = Some(r.clone());
+    let mut r = r.clone();
+    r.toms.clear();
+    st.summary.drum = Some(r);
+    let t = ctx.input.reference.cloned().unwrap_or_default();
     let mut tmp = ChannelAdvice {
         items: Vec::new(),
         notes: Vec::new(),
         ..adv.clone()
     };
-    channel::drum(ctx, &c, &st, factor, &mut tmp);
+    channel::drum(ctx, &c, &t, &st, factor, &mut tmp);
+    if !notes {
+        return tmp.items;
+    }
     for n in tmp.notes {
         if !adv.notes.contains(&n) {
             adv.notes.push(n);

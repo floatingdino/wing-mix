@@ -157,7 +157,10 @@ fn show_advice_is_stable_across_the_songs() {
                 for sp in &r.spreads {
                     if matches!(
                         sp.kind,
-                        AdviceKind::Trim | AdviceKind::DrumDamping | AdviceKind::Drive
+                        AdviceKind::Trim
+                            | AdviceKind::DrumDamping
+                            | AdviceKind::DrumTuning
+                            | AdviceKind::Drive
                     ) {
                         eprintln!(
                             "   spread {show} {:12} {:13} {:?} {:?}",

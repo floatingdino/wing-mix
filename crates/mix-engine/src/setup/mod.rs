@@ -46,6 +46,7 @@ mod fx;
 pub mod show;
 #[cfg(test)]
 mod tests;
+mod toms;
 
 use mix_core::action::{Action, ParamChange};
 use mix_core::ids::{ParamId, StripId};

@@ -81,7 +81,7 @@ Thresholds below are at scrutiny 1.0; they scale with `SetupConfig::scrutiny` (M
 
 | Kind | Measured | Flagged when | Suggested change | Actuation |
 |---|---|---|---|---|
-| Drum tuning | fundamental (Hz, note): median over the loud hits (within 12 dB of the p98 hit level; quieter ones are ghost notes and other drums' bleed); snare body 20–120 ms after the hit (later, the snare mic hears the toms ring) | > 1 semitone (snare 1.5) apart; > 6 semitones: "too far to retune, shape with EQ" at half confidence (toms: not compared, the stem mixes every tom); a snare reading within 50 cents of a tom channel's: not compared (sympathetic ring) | "tune up/down ~N semitones" | advisory |
+| Drum tuning | fundamental (Hz, note): median over the loud hits (within 12 dB of the p98 hit level; quieter ones are ghost notes and other drums' bleed); snare body 20–120 ms after the hit (later, the snare mic hears the toms ring) | > 1 semitone (snare 1.5) apart; > 6 semitones: "too far to retune, shape with EQ" at half confidence (toms: compared with their own cluster, see below; a tom beyond 6 semitones of it: not compared); a snare reading within 50 cents of a tom channel's: not compared (sympathetic ring) | "tune up/down ~N semitones" | advisory |
 | Drum damping | ring time (T60 of the fundamental) | > 2× longer or shorter | more / less damping (or gate release) | advisory |
 | Trim | peak, true peak, active RMS at the input | > 3 dB from the preamp target (−18 dBFS average, peaks < −6 dBFS); trimming up stops at −12 dBFS peaks | `in/trim` (remit envelope: 6 dB per step) | actuatable |
 | Idle input | input peak < −40 dBFS (a source that did not play: bleed only) | always | "barely any signal: check the gain while it plays"; nothing else compared | advisory |
@@ -119,7 +119,7 @@ takes the songs of a show (each with its reference stems and its captures) and b
 | Aspect | Show value | Advised when |
 |---|---|---|
 | Trim | the channel's loudest song (highest active RMS; peaks the show's highest): gain staging for the loudest section | as per song, from those numbers; idle songs (only bleed) are left out and named |
-| Drum tuning | geometric median of the reference's and of your fundamentals over the songs that compared it | as per song; not when the songs' directions are opposed (a song more than half a threshold the other way) |
+| Drum tuning | geometric median of the reference's and of your fundamentals over the songs that compared it (toms: each song's matched cluster, M082) | as per song; not when the songs' directions are opposed (a song more than half a threshold the other way) |
 | Drum damping | median ring time of the reference and of yours | as per song; not when opposed: a note `damping not advised for the show: the references disagree (ring 866 ms (A), 427 ms (B); yours 325–375 ms)` |
 | Drive | median score of the reference and of yours | as per song; not when opposed (a note) |
 | Low cut, EQ, compressor, gate, FX | the median song's item (by id) | at least half of the songs that compared it advise it and none advises the opposite direction; confidence × that share; else a note (`eq:low: not advised for the show, the songs disagree (...)`, `lowcut: only in A (1 of 3 songs that compared it)`) |
@@ -151,7 +151,7 @@ separated reference stems, listening-free:
   0.05–0.18, bass DI and amp 0–0.18, acoustic and keys 0 (clean); synthetic tanh plucks: gain 0 → 0.11, 6 → 0.36,
   30 → 0.58. The separated guitar stems of the three records are chord beds (no single line): clean, `line: false`,
   so drive is not compared against them (a note says so) instead of "less amp gain" from an uncalibrated score.
-- `SETUP_SUMMARY_VERSION` 3: cached reference profiles re-measure.
+- `SETUP_SUMMARY_VERSION` 4 (M082 took 3): cached reference profiles re-measure.
 
 ## Actuatable vs advisory
 
@@ -189,11 +189,25 @@ AdviceItem { id, kind, strip, title, detail, evidence: [{ what, reference, yours
 - Channel `notes` explain what was not compared and why (stem below the confidence floor, coarse fallback,
   compressor on with an input-tap capture).
 
+Per-tom matching (M082): the reference toms stem mixes every tom, so its loud hits' fundamentals are clustered by
+pitch (optimal 1-D k-means in semitones, then neighbours merged until each pair is ≥ 2 semitones and ≥ 2 pooled
+standard deviations apart and each cluster has ≥ 3 hits and ≥ 1.5 % of them; stray readings with fewer than 3 hits
+within ±0.7 semitone are dropped first; at most 5 clusters are kept). Setup advice drops the cluster within 100 cents
+of the reference snare's pitch (the snare's bleed), keeps the strongest 4, and assigns the kit's toms that played to
+the clusters in pitch order, each cluster once, minimising the total semitone distance. A tom's tuning item quotes its
+cluster ("#k of n", hits, spread) and carries the cluster's confidence (separation from its neighbours × hits/6);
+with fewer clusters than toms the extra tom is not compared (note); with no clusters (old summary, too few hits) the
+stem median is used as before.
+
 ## Limits / follow-ups
 
 - The EQ fit is a regularised least-squares fit (M078), not a perceptual one: it matches long-term spectra, so a live
   mic against a produced, separated vocal still gets large low-mid cuts (the reference stem is thin).
-- Toms are one stem: per-tom tuning needs a clustering of the toms stem by pitch.
+- Toms are one stem (M082): its loud hits' pitches are clustered into up to 4 toms and each tom channel is matched to
+  the cluster nearest in pitch order. A rack tom played in few hits (≲ 6) or two toms less than ~2 semitones apart
+  merge into one cluster; a kit with more toms than clusters leaves the extra tom uncompared (with a note). The
+  reference records resolve one dominant (floor) tom plus one to three sparsely hit ones, so most per-tom items
+  carry the cluster's (lower) confidence.
 - Show-level advice needs the songs measured against their own references; a show where a channel plays in only
   one song gives that song's advice (with a note naming where it was idle).
 - WING delay FACTOR (note multiplier) is ignored: the TIME param is set directly.

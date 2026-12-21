@@ -203,7 +203,7 @@ Directions, checked against the material (fixtures/README.md has no per-song lis
 ## Proposed follow-ups
 
 1. Karaoke pass speed-up: overlap 2 / a smaller segment, measured against the lead/backing split above.
-2. Per-tom matching: cluster the toms stem's hits by pitch and match each tom channel to a cluster.
+2. ~~Per-tom matching: cluster the toms stem's hits by pitch and match each tom channel to a cluster.~~ Done in M082.
 3. Regularised EQ fit for vocals (penalise opposing shelves, cap band count by comparability).
 4. Low cut from the excess's slope, not only its band edge.
 5. mix-sources classification: keys on unnamed channels, backing vs lead from level and activity.
@@ -264,14 +264,16 @@ Vocal channels (33, VOX 1–3) and kick; "opposing" = two EQ items cancelling > 
 
 Measured on task/M081, 2026-12-21, on the same three sections (I Know That I Know, Show me Your Face, Holy Forever)
 against the records (`ref`) and the FOH recordings (`foh`), without separating again: the reference profiles cached
-by M079 were re-measured from the cached stems for the new drive fields (summary v3), the multitracks measured once
+by M079 were re-measured from the cached stems for the new drive fields and M082's tom clusters (summary v4), the multitracks measured once
 per song (`setup-report A B C --multitrack a --multitrack b --multitrack c --measurements show.meas.json`).
 `apps/wing-mixd/tests/fixture_setup_show.rs` rebuilds the show from those files (`WINGMIX_SETUP_SHOW=<dir>` with
 `<show>.meas.json` and one `<label>.json` profile per song; skips without them) for every subset of two or more
 songs and fails if any channel's trim, damping, tuning or drive direction differs between subsets or if the lead
 vocal changes between songs. Docs: docs/setup-feedback.md#show-level-advice-m081.
 
-Per channel, before = each song's own report (M079, unchanged per song), after = the show's report (identical for
+Per channel, before = each song's own report (M079, unchanged per song), after = the show's report (after merging
+M082: a tom's reference in each song is its matched pitch cluster; the reference profiles re-measured from the cached
+stems for summary v4) (identical for
 `ref` and `foh` where the FOH stems agree with the records; differences named). "idle" = barely any signal in that
 song (Show me Your Face has no drums and no acoustic).
 
@@ -294,10 +296,15 @@ song (Show me Your Face has no drums and no acoustic).
 | 08-Tom 3 | damping | more / idle / more | more (634 vs 3035 ms) | same direction (1060 vs 3035 ms) |
 | 03-Kick | tuning | 10 st apart (35 vs 62 Hz) / idle / down 5 st (47 vs 63 Hz) | 8 st apart (40 vs 63 Hz): a different drum or a layer | — (FOH kick = yours) |
 | 04-Snare | tuning | down 2 / idle / down 2 | down 2 st (156 vs 176 Hz) | — |
-| 08-Tom 3 | tuning | — / idle / up 2 | up 1 st (73 vs 67 Hz) | — |
+| 06-Tom 1 | tuning (M082 clusters) | — / idle / — | down (Holy's matched tom 111 vs 137 Hz; I Know resolves no tom for it) | — |
+| 07-Tom 2 | tuning (M082 clusters) | — / idle / — | down ~4 st (matched toms 100 / 88 Hz vs 120 Hz) | — (FOH 122 vs 120 Hz) |
+| 08-Tom 3 | tuning | — / idle / up 2 (stem median) | — (matched toms 69 / 61 Hz vs 67 Hz: median within) | — (FOH 67 vs 67 Hz) |
 | 21-BASS, 23-BASS DRY | drive | — (old score: no item) | — (clean 0.0 vs 0.0–0.18) | same |
 | 33 | drive | — (old score: both high gain 0.75) | — (the records' guitar stems are chord beds: not compared, a note) | same |
 
+- Tom tuning: each song matches the tom to its own cluster first, the show takes the median of the matched pitches
+  (`show_tom_tuning_from_each_songs_matched_cluster`). The FOH stems (the same kit) read every tom and the kick
+  within a semitone of yours: a sanity check of the matching.
 - Before, 10 of the 20 rows differ between the songs where the channel plays (advice in one song, none in
   another: six trims, snare and tom 1 damping, tom 3 tuning; kick tuning "too far" vs "down 5 st"), and 31-TX's trim
   is 8 vs 22–24 dB. No row points in opposite directions on this fixture, so the gating's job here is presence

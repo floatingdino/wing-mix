@@ -1911,6 +1911,113 @@ fn snare_pitch_on_a_toms_is_not_compared() {
     );
 }
 
+/// A reference toms stem measured as one drum (median pitch) with its clusters (M082).
+fn toms_stem(median_hz: f32, clusters: &[(f32, usize, f32)]) -> StemSetup {
+    let x = synth::drum_track(&synth::DrumSpec::tom(median_hz), FS, 6.0, 0.5, 3);
+    let mut s = capture(&[&x], FS, "tom_rack", Some(120.0));
+    let d = s.drum.as_mut().expect("drum");
+    d.toms = clusters
+        .iter()
+        .map(|&(hz, n_hits, confidence)| mix_core::setup::TomSummary {
+            fundamental_hz: hz,
+            note: format!("{hz:.0}"),
+            n_hits,
+            spread_cents: 40.0,
+            separation: 8.0,
+            confidence,
+        })
+        .collect();
+    stem(s)
+}
+
+fn tom_chan(n: u32, name: &str, role: &str, hz: f32) -> ChannelCapture {
+    let x = synth::drum_track(&synth::DrumSpec::tom(hz), FS, 6.0, 0.5, n as u64);
+    chan(
+        n,
+        name,
+        role,
+        CaptureTap::Processed,
+        capture(&[&x], FS, role, Some(120.0)),
+    )
+}
+
+/// The reference pitch quoted in a tom's tuning item (evidence "fundamental", reference side).
+fn ref_pitch(r: &SetupReport, strip: &str) -> Option<f64> {
+    r.item(&format!("setup:{strip}:drum.tuning"))?
+        .evidence
+        .iter()
+        .find(|e| e.what == "fundamental")?
+        .reference
+}
+
+/// M082: each tom channel is compared with its own cluster of the toms stem (lowest ↔ lowest), not the stem's
+/// median; a snare-bleed cluster is not a tom; a kit with more toms than clusters leaves the extra one uncompared.
+#[test]
+fn each_tom_is_matched_to_its_cluster() {
+    // the kit: floor 64 Hz, rack 103 Hz, rack 141 Hz; the reference: 70, 100, 152 and the snare's bleed at 181
+    let snare = {
+        let x = synth::drum_track(&synth::DrumSpec::snare(181.0), FS, 6.0, 0.5, 2);
+        stem(capture(&[&x], FS, "snare", Some(120.0)))
+    };
+    let t = targets(vec![
+        (
+            StemKind::Toms,
+            toms_stem(
+                76.0,
+                &[
+                    (70.0, 170, 0.9),
+                    (100.0, 12, 0.8),
+                    (152.0, 8, 0.7),
+                    (181.0, 60, 0.9),
+                ],
+            ),
+        ),
+        (StemKind::Snare, snare),
+    ]);
+    let kit = [
+        tom_chan(6, "Tom 1", "tom_rack", 141.0),
+        tom_chan(7, "Tom 2", "tom_rack", 103.0),
+        tom_chan(8, "Tom 3", "tom_floor", 64.0),
+    ];
+    let r = run(&c_default(), Some(&t), &kit, &SetupConfig::default());
+    let p = |n: u32| ref_pitch(&r, &format!("input.{n}"));
+    assert!((p(6).unwrap() - 152.0).abs() < 0.5, "{r:#?}");
+    // 103 vs 100 Hz is within a semitone: no item for Tom 2 (its own cluster; the median would have said ~76)
+    assert!(p(7).is_none(), "{:?}", p(7));
+    assert!((p(8).unwrap() - 70.0).abs() < 0.5, "{r:#?}");
+    let tune = r.item("setup:input.8:drum.tuning").unwrap();
+    assert!(tune.title.contains("tune up"), "{}", tune.title);
+    assert!(tune.detail.contains("#1 of 3"), "{}", tune.detail);
+    // confidence follows the cluster's: the weak 152 Hz cluster is trusted less than the 70 Hz one
+    assert!(
+        r.item("setup:input.6:drum.tuning").unwrap().confidence < tune.confidence,
+        "{r:#?}"
+    );
+
+    // two clusters for three toms: the rack tom farthest from any cluster is left out, with a note
+    let t2 = targets(vec![(
+        StemKind::Toms,
+        toms_stem(76.0, &[(70.0, 170, 0.9), (100.0, 12, 0.8)]),
+    )]);
+    let r2 = run(&c_default(), Some(&t2), &kit, &SetupConfig::default());
+    let left_out: Vec<_> = r2
+        .channels
+        .iter()
+        .filter(|c| c.notes.iter().any(|n| n.contains("resolves 2 toms")))
+        .collect();
+    assert_eq!(left_out.len(), 1, "{r2:#?}");
+    assert_eq!(left_out[0].name, "Tom 1");
+    assert!(r2.item("setup:input.6:drum.tuning").is_none());
+
+    // no clusters (older summary / too few hits): the stem's median, as before
+    let t3 = targets(vec![(StemKind::Toms, toms_stem(76.0, &[]))]);
+    let r3 = run(&c_default(), Some(&t3), &kit[2..], &SetupConfig::default());
+    assert!(
+        ref_pitch(&r3, "input.8").is_some_and(|p| (p - 76.0).abs() < 3.0),
+        "{r3:#?}"
+    );
+}
+
 /// `"NAME: bell -12.0 dB at 3.9 kHz vs ..."` → the band (Q 1 for bells: the title carries none).
 fn band_of_title(title: &str) -> Option<Band> {
     let rest = title.split_once(": ")?.1;
@@ -2553,4 +2660,42 @@ fn drive_from_the_crest_alone_is_not_compared() {
         .notes
         .iter()
         .any(|n| n.contains("drive not compared") && n.contains("reference's reading")));
+}
+
+/// M081 × M082: in a show each song matches its own tom cluster; the show's tuning is the median of the matched
+/// pitches (not of the stems' medians), with the clusters' trust.
+#[test]
+fn show_tom_tuning_from_each_songs_matched_cluster() {
+    let kit = || {
+        vec![
+            tom_chan(6, "Tom 1", "tom_rack", 141.0),
+            tom_chan(8, "Tom 3", "tom_floor", 64.0),
+        ]
+    };
+    // both references: the floor tom's cluster ~71 Hz (stem medians 90 / 110 Hz: the median would say "tune up a lot")
+    let ta = targets(vec![(
+        StemKind::Toms,
+        toms_stem(90.0, &[(70.0, 170, 0.9), (150.0, 12, 0.8)]),
+    )]);
+    let tb = targets(vec![(
+        StemKind::Toms,
+        toms_stem(110.0, &[(72.0, 150, 0.9), (154.0, 10, 0.7)]),
+    )]);
+    let c = c_default();
+    let r = show(&c, &[("A", Some(&ta), kit()), ("B", Some(&tb), kit())]);
+    let sp = r
+        .spreads
+        .iter()
+        .find(|s| s.strip.to_string() == "input.8" && s.aspect == "drum.tuning")
+        .expect("floor tom tuning spread");
+    let refs: Vec<f64> = sp.songs.iter().filter_map(|v| v.reference).collect();
+    assert!(refs.iter().all(|f| (68.0..74.0).contains(f)), "{refs:?}");
+    let it = r
+        .report
+        .item("setup:input.8:drum.tuning")
+        .expect("floor tom tuning");
+    assert!(it.title.contains("tune up"), "{}", it.title);
+    let p = ref_pitch(&r.report, "input.8").unwrap();
+    assert!((p - 71.0).abs() < 1.5, "{p}");
+    assert!(it.detail.contains("matched"), "{}", it.detail);
 }
