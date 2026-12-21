@@ -2,10 +2,10 @@
 id: M084
 title: Final end-to-end real-song check of setup feedback (show mode, fresh cascade)
 stage: S4
-status: todo
-owner: -
+status: review
+owner: agent
 depends: [M083]
-branch: -
+branch: task/M084
 model: sonnet
 ---
 
@@ -23,3 +23,18 @@ cleared / still open and the number behind it.
 
 ## Log
 - 2026-12-21 coordinator: created.
+- 2026-12-21 M084 agent: fresh fine cascade (scratch state dir with the repo's current sidecar code, caches and outputs
+  under the session scratchpad), six per-song runs + show reports for the records and the FOH sections, harness tests
+  pointed at the outputs, `make check-full` green (715 tests, 0 failed; `real_cli_smoke` passes). "Final check (M084)"
+  written in docs/milestones/setup-feedback.md. Cascade 0.40-0.45x realtime (287.9 s for the 10:44 record).
+  Regression found and fixed: the show's low cut took the median song's item ranked by excess, so VOX 3 got 200 Hz
+  (own corner 99 Hz in I Know) and VOX 1 200 Hz; now the lowest of the songs' cuts (`vote` in
+  crates/mix-engine/src/setup/show.rs, test `show_low_cut_stays_under_every_songs_ceiling`, docs/setup-feedback.md
+  show table). Files: crates/mix-engine/src/setup/{show.rs,tests.rs}, docs/setup-feedback.md,
+  docs/milestones/setup-feedback.md, this file.
+  Note: the user's installed sidecar (~/Library/Application Support/WingMix/stems) predates M080 (cascades.json
+  without `params`); re-run `tools/stems/install.sh --profile fine` (download-free for weights already cached) to get
+  the 0.4x speed in the daemon.
+  Proposed follow-ups: (1) root-pass memory (peak RSS unchanged, ~7.6 GB for 10:44); (2) records' Show/Holy ch 33 and
+  Show's guitar: Show has no drums/acoustic and ch 33 is idle there (no new advice possible); (3) the daemon's installed
+  sidecar refresh check (warn when installed wingmix_stems differs from the repo's).

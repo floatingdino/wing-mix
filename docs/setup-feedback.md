@@ -122,7 +122,8 @@ takes the songs of a show (each with its reference stems and its captures) and b
 | Drum tuning | geometric median of the reference's and of your fundamentals over the songs that compared it (toms: each song's matched cluster, M082) | as per song; not when the songs' directions are opposed (a song more than half a threshold the other way) |
 | Drum damping | median ring time of the reference and of yours | as per song; not when opposed: a note `damping not advised for the show: the references disagree (ring 866 ms (A), 427 ms (B); yours 325–375 ms)` |
 | Drive | median score of the reference and of yours | as per song; not when opposed (a note) |
-| Low cut, EQ, compressor, gate, FX | the median song's item (by id) | at least half of the songs that compared it advise it and none advises the opposite direction; confidence × that share; else a note (`eq:low: not advised for the show, the songs disagree (...)`, `lowcut: only in A (1 of 3 songs that compared it)`) |
+| Low cut | the lowest of the songs' cuts (M084: each song's cut is capped by that song's own low corner, so the show's never exceeds any of those caps) | at least half of the songs that compared it advise it and none advises the opposite direction; confidence × that share; else a note |
+| EQ, compressor, gate, FX | the median song's item (by id) | at least half of the songs that compared it advise it and none advises the opposite direction; confidence × that share; else a note (`eq:low: not advised for the show, the songs disagree (...)`, `lowcut: only in A (1 of 3 songs that compared it)`) |
 
 Every song's own report stays in `ShowReport::songs`; `ShowReport::spreads` lists, per channel and aspect, each
 song's reference/your value and direction and the verdict (`advised`, `within`, `inconsistent`, `minority`). Ids are

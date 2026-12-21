@@ -424,3 +424,71 @@ on the dominant cluster, no direction flips.
 
 Still open: Tom 1's reference is a 3-hit cluster (110 Hz) while the kit's rack tom reads 137 Hz: sparse clusters
 that do get matched still carry their low confidence.
+
+## Final check (M084)
+
+Measured on task/M084, 2026-12-21, MacBook Pro M4 Max, separation on MPS (audio-separator 0.49.1, profile `fine`), no
+other heavy work during the runs (load average 1.4–3). Release `wing-mix-cli setup-report` (the real path: Rust CLI →
+uv sidecar → stem cache → measurement → report), the six M076 runs on a **fresh** cache (M080 changed the cache key, so
+every reference separated again) and then the show (`setup-report A B C --multitrack a --multitrack b --multitrack c`)
+for the three records and for the three FOH sections, from cached stems. The sidecar code was the repository's
+(`tools/stems`, M080 `params` in `cascades.json`; the user's installed copy predates M080, so a scratch state dir
+carried the same venv and weights with the current `wingmix_stems`). Fixtures excerpted as in "How to run" above.
+
+**Cascade time** (the cache's `meta.json`; whole `setup-report` wall time in brackets, which adds decoding and the
+23-channel measurement):
+
+| Run | Audio (s) | Cascade (s) | root / drums / vocals (s) | × realtime | M076 | Sidecar peak RSS (GB) |
+|---|---|---|---|---|---|---|
+| I Know That I Know | 319 | 127.1 [216] | 61.2 / 13.9 / 52.1 | 0.40 | 1.12 | — |
+| Show me Your Face | 497 | 210.3 [287] | 95.0 / 21.2 / 94.2 | 0.42 | 1.11 | — |
+| Holy Forever | 644 | 287.9 [415] | 129.5 / 28.9 / 129.4 | 0.45 | 1.14 | — |
+| FOH I Know | 275 | 110.1 [194] | 52.0 / 12.6 / 45.5 | 0.40 | 1.03 | — |
+| FOH Show | 80 | 34.0 [65] | 18.0 / 3.9 / 12.0 | 0.42 | 0.88 | 2.36 |
+| FOH Holy | 335 | 138.2 [234] | 65.2 / 14.9 / 58.1 | 0.41 | 1.14 | 4.05 |
+
+The vocals pass is 41–45 % of the cascade now (53–73 % in M076). The RSS sampler (1 s `ps`) only ran from the FOH runs
+on; the root pass is unchanged, so Holy Forever's 7.6 GB from M080 still stands.
+
+**Per-song reports** (items / EQ / low cuts; "opposing" = two EQ items cancelling > 2 dB somewhere):
+
+| Run | Items | EQ | Low cuts | Opposing EQ pairs | Vocal EQ bells ≤ −10 dB at 2–5 kHz | Vocal low cut (Hz) | Kick low cut (Hz) |
+|---|---|---|---|---|---|---|---|
+| I Know That I Know | 55 | 24 | 7 | 0 | 0 | 111–177 | 32 |
+| Show me Your Face | 28 | 7 | 3 | 0 | 0 | 157 | idle |
+| Holy Forever | 48 | 26 | 7 | 0 | 0 | 177–200 | 40 |
+| FOH I Know | 46 | 21 | 10 | 0 | 0 | 111–113 | — |
+| FOH Show | 30 | 8 | 0 | 0 | 0 | — | — |
+| FOH Holy | 48 | 24 | 6 | 0 | 0 | — | — |
+
+**Show reports** (three records: 57 items; three FOH sections: 38 items). Per-channel directions match the M081/M083
+tables: trims 06-Tom 1 +7, 08-Tom 3 +4, 22-AC +3, 31-TX +8, 33 +22 dB (VOX 1–3, 28, 29 none), no snare or Tom 1 damping
+(show median 647 vs 350 ms, 630 vs 1097 ms: within 2×), more damping on Toms 2 and 3 (630 vs 2167 / 3035 ms on the
+records, 1004 ms on FOH), kick 8 semitones apart (40 vs 63 Hz: a different drum or a layer), snare down ~2 st (156 vs
+176 Hz), no drive items. `fixture_setup_show` (every 2- and 3-song subset of both shows) passes.
+
+| Objection | Verdict | Number behind it |
+|---|---|---|
+| Vocal EQ: opposing shelf + bell pairs, recurring −12 dB bell at 3–4 kHz (M078) | cleared | 0 opposing pairs and 0 bells ≤ −10 dB at 2–5 kHz in all six runs (M076: 4–12 pairs, 0–4 deep bells); deepest vocal band −7.0…−11.9 dB (was −12 everywhere) |
+| Kick low cut "20 Hz" for a large sub excess; kick low cut ≥ 30 Hz (M078) | cleared | 32 Hz (I Know), 40 Hz (Holy); show 32 Hz; Show me Your Face's kick is idle |
+| Low cut pinned at its cap while the channel has nothing there (M083) | cleared per song; one **regression found and fixed** at show level | per song: vocals 111–177 Hz (cap 200 only where the channel's own corner is 198 Hz: Holy VOX 3), snare 88 Hz (cap 120) in all runs; the fixture test fails any capped cut under the own corner × 1.12 (passes). Show level: the median song's item was ranked by excess, not cut, so VOX 3 got 200 Hz (its corner is 99 Hz in I Know) and VOX 1 200 Hz (157 Hz in I Know). Now the show's cut is the lowest of the songs' cuts: VOX 1 177 Hz, VOX 3 111 Hz, kick 32 Hz (test `show_low_cut_stays_under_every_songs_ceiling`, failing before) |
+| Ch 28/29 classified as `bass_di`; keys compared with the wrong stem (M079, M083) | cleared | `keys_synth` in all six runs (0.72 / 0.71 I Know, 0.53 / 0.49 Show, 0.48 / 0.44 Holy: the last two below the 0.5 gate, said so); compared with other/rest, FOH I Know with the piano stem (other/rest 0.17); every run compares both channels |
+| Unnamed ch 33 classified as lead vocal (M079) | cleared | `electric_guitar` 0.85 / 0.84 (I Know, Holy; idle in Show), compared with the guitar stem; drive: not compared against the records' chord beds (a note), no item |
+| Every VOX channel `lead_vocal`; more than one lead (M079, M081) | cleared | over the show VOX 2 is the lead (0.67; sings 67 % of the time at +0 dB, VOX 3 59 % at −5 dB, VOX 1 58 % at −6 dB) in every song, records and FOH; per song alone Holy was unclear (0.40), I Know borderline (0.65) |
+| FOH lead/backing split inverted for a three-voice blend (M076) | handled, stems still inverted | FOH Show backing −3 dB vs lead −14 dB, FOH Holy −5 vs −25 dB (re the mix, median): the report says so and compares vocal channels with the whole vocals stem; the karaoke model itself is unchanged |
+| Drive metric not calibrated on real material (M081) | cleared | clean bass 0.0 vs yours 0.00–0.18 (within), 33 not compared (chord beds), no drive item in either show |
+| Trims vary ~10 dB between songs (M081) | cleared | one trim per channel from its loudest song: 31-TX +8 (per song +8 / +24 / +22), 33 +22, Tom 1 +7, Tom 3 +4, 22-AC +3, VOX 1–3 none |
+| Snare ring varies 0.42–0.87 s; damping flips between songs (M081) | cleared | show: median 647 vs 350 ms, within 2× → no item (I Know alone: 866 vs 325 ms → "less") |
+| Consistent show directions (M081) | cleared | `fixture_setup_show`: no trim / damping / tuning / drive direction differs between any 2- or 3-song subset, `ref` and `foh`, lead vocal the same channel in every song |
+| Per-tom matching: the toms stem mixes every tom (M082, M083) | cleared, sparse clusters remain | fresh toms stems: I Know 70.3 Hz × 158 hits + 99.8 × 8, Show 63.0 × 208 + 94.1 × 17, Holy 60.7 × 32, 75.6 × 249, 87.1 × 42, 108.4 × 18 (FOH sections resolve three clusters at 67 / 122 / 180 Hz: the 180 Hz one is the snare's bleed); show: Tom 1 down ~4 st (111 vs 137 Hz, 0.35), Tom 2 down ~5 st (92 vs 120 Hz, 0.53), Tom 3 up ~1 st (72 vs 67 Hz, 0.26, I Know within): the floor tom follows the dominant cluster; Tom 1's reference is still a sparse cluster (≤ 18 hits) |
+| Cascade slower than realtime (M076: 1.03–1.14×); target < 0.7× (M080) | cleared | 0.40–0.45× on all six runs, longest 287.9 s for the 10:44 record (M076: 731 s) |
+| Root-pass peak memory (1.5 GB + 7.4 MB per second of audio) | still open | FOH Holy 4.05 GB sampled (335 s), unchanged root pass; Holy Forever 7.6 GB (M080); follow-up 1 |
+
+Not objections of M076 but seen in this run: the hi-hat low cut stays at its role cap (250 Hz, 24–30 dB more below
+0.4–1 kHz in I Know / FOH I Know; the ceiling of M083 is for vocals and snare only, a hi-hat has no content there, so
+this is left as is); the show's 28/29 FOH low cut is now 24–25 Hz where it was 80 Hz (lowest of the songs' cuts: Holy
+asks for 24 Hz, I Know for 80 Hz).
+
+Harness checks pointed at these outputs: `fixture_setup_eq` (`WINGMIX_SETUP_RUNS`), `fixture_setup_show`
+(`WINGMIX_SETUP_SHOW`), `toms_stem` (`WINGMIX_TOMS_STEMS`), `fixture_kit` and mix-sources `real_fixture` (the
+multitrack fixtures) all pass.

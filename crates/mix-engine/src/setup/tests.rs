@@ -2746,6 +2746,73 @@ fn low_cut_never_above_the_channels_own_low_corner() {
     assert!(c_voc < c_gtr, "{c_voc} vs {c_gtr}");
 }
 
+/// M084 (show: VOX 3 got a 200 Hz cut although its own corner in one song is 99 Hz): the show's low cut is the
+/// lowest of the songs' cuts, so it never takes more off than any song's own ceiling allows (the median song's item
+/// is ranked by excess, not by the cut).
+#[test]
+fn show_low_cut_stays_under_every_songs_ceiling() {
+    use super::channel::{low_corner, LOW_CUT_MARGIN};
+    let hp = |fc: f32| Band::LowCut {
+        freq: fc,
+        slope: 24,
+    };
+    // song B's record has even less low end: its gap (reference corner − yours) is the larger one
+    let rec = |fc: f32| {
+        let mut refv = melodic("lead_vocal", 0.3);
+        add_curve(&mut refv, &[hp(fc)]);
+        targets(vec![(StemKind::LeadVocal, stem(refv))])
+    };
+    let (ta, tb) = (rec(250.0), rec(700.0));
+    let song = |notes: &[f32]| {
+        let x: Vec<f32> = synth::riff(notes, FS, 6.0, 0.5, 1.5, 4)
+            .into_iter()
+            .map(|v| v * 0.3)
+            .collect();
+        vec![chan(
+            VOX,
+            "Vox",
+            "lead_vocal",
+            CaptureTap::Processed,
+            capture(&[&x], FS, "lead_vocal", Some(120.0)),
+        )]
+    };
+    let low = song(&[110.0, 123.5, 146.8, 130.8]);
+    let high = song(&[185.0, 207.7, 233.1, 220.0]);
+    let corner =
+        |ch: &Vec<ChannelCapture>| low_corner(&ch[0].summary.tone.ltas_db).expect("corner");
+    assert!(
+        corner(&high) > corner(&low) * 1.5,
+        "fixture: the songs' own corners differ"
+    );
+    let c = console(&Knobs::default());
+    let r = show(
+        &c,
+        &[
+            ("A", Some(&ta), low.clone()),
+            ("B", Some(&tb), high.clone()),
+        ],
+    );
+    let cut = |r: &SetupReport| {
+        items_of(r, AdviceKind::LowCut)
+            .first()
+            .map(|i| f64_of(change(i, "lowcut.freq")))
+    };
+    let a = cut(&r.songs[0].report).expect("song A cut");
+    let b = cut(&r.songs[1].report).expect("song B cut");
+    assert!(a < b, "fixture: A's cut {a} Hz, B's {b} Hz");
+    let s = cut(&r.report).unwrap_or_else(|| {
+        panic!(
+            "a show cut: {:#?} {:?}",
+            r.spreads, r.report.channels[0].notes
+        )
+    });
+    assert!(
+        s <= (corner(&low) * LOW_CUT_MARGIN) as f64 + 1.0,
+        "show cut {s} Hz, A's own corner {} Hz, per song {a} / {b}",
+        corner(&low)
+    );
+}
+
 /// M083: a keys channel whose rest-of-the-band reference stem is unreliable (FOH I Know: 0.17) is compared with
 /// the piano stem instead; with both fine, the other/rest stem stays; with neither there is no comparison.
 #[test]
