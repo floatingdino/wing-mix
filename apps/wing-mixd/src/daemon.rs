@@ -694,6 +694,8 @@ impl Daemon {
             Request::SetupDismiss { item, dismissed } => self.setup_dismiss(&item, dismissed),
             Request::SetupApply { ids, confirm } => self.setup_apply(ids, confirm),
             Request::SetupSeparate { wait } => return self.setup_separate(wait, reply),
+            Request::SetupRoles => self.setup_roles(),
+            Request::SetupSetRole { strip, role } => self.setup_set_role(&strip, role.as_deref()),
             Request::Subscribe => Err("subscribe is only available on a socket connection".into()),
             Request::Quit => {
                 self.quit = true;

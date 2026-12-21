@@ -117,7 +117,11 @@ fn yin(x: &[f32], w: usize, min_lag: usize, max_lag: usize, fs: f32, d: &mut [f3
             s += e * e;
         }
         cum += s;
-        d[tau] = if cum > 1e-20 { s * tau as f32 / cum } else { 1.0 };
+        d[tau] = if cum > 1e-20 {
+            s * tau as f32 / cum
+        } else {
+            1.0
+        };
     }
     for tau in min_lag..max_lag {
         let v = d[tau];
@@ -335,7 +339,12 @@ pub(crate) mod tests {
     #[test]
     fn long_captures_are_subsampled() {
         let chunk = bass_line(4.0);
-        let long: Vec<f32> = chunk.iter().copied().cycle().take(310 * SR as usize).collect();
+        let long: Vec<f32> = chunk
+            .iter()
+            .copied()
+            .cycle()
+            .take(310 * SR as usize)
+            .collect();
         let p = pitch_stats(&long, SR).unwrap();
         assert!(p.windows as usize <= MAX_WINDOWS);
         assert!(p.voiced_fraction > 0.8);

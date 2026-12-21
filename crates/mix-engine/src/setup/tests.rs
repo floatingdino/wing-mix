@@ -543,6 +543,9 @@ fn chan(
         summary,
         wet: None,
         section: None,
+        role_confidence: None,
+        role_overridden: false,
+        role_notes: Vec::new(),
     }
 }
 
@@ -1904,4 +1907,117 @@ fn snare_pitch_on_a_toms_is_not_compared() {
         "{:?}",
         ch.notes
     );
+}
+
+fn stem_profile(level_p50: f32) -> mix_core::StemProfile {
+    let s = |v: f32| mix_core::features::Stat {
+        p10: v - 6.0,
+        p50: v,
+        p90: v + 4.0,
+    };
+    mix_core::StemProfile {
+        level_rel_mix_db: s(level_p50),
+        erb_rel_db: vec![s(-20.0); 40],
+        crest_db: [s(12.0); 6],
+        width_db: s(-20.0),
+        onset_rate_hz: s(2.0),
+    }
+}
+
+#[test]
+fn role_confidence_gates_part_specific_advice() {
+    // M079: a lead/backing guess is compared with the whole vocals stem (with a note), a confident or user-set
+    // role with its own stem, and another guessed role at lower confidence
+    let refv = melodic("lead_vocal", 0.3);
+    let mut t = targets(vec![
+        (StemKind::LeadVocal, stem(refv.clone())),
+        (StemKind::BackingVocal, stem(refv.clone())),
+        (StemKind::Vocals, stem(refv.clone())),
+        (StemKind::Kick, stem(kick(52.0))),
+    ]);
+    let c = c_default();
+    let vox = |conf: Option<f32>, overridden: bool| {
+        let mut ch = chan(
+            VOX,
+            "VOX 2",
+            "lead_vocal",
+            CaptureTap::Processed,
+            melodic("lead_vocal", 0.3),
+        );
+        ch.role_confidence = conf;
+        ch.role_overridden = overridden;
+        ch.role_notes =
+            vec!["lead or backing unclear: 3 vocal channels sing a similar share".into()];
+        ch
+    };
+    let stem_of = |r: &SetupReport| r.channels[0].stem.clone().unwrap();
+    let r = run(
+        &c,
+        Some(&t),
+        &[vox(Some(0.4), false)],
+        &SetupConfig::default(),
+    );
+    let m = stem_of(&r);
+    assert_eq!(m.stem, StemKind::Vocals);
+    assert!(!m.fine);
+    let notes = &r.channels[0].notes;
+    assert!(notes[0].contains("3 vocal channels"), "{notes:?}");
+    assert!(notes
+        .iter()
+        .any(|n| n.contains("compared with the whole vocals stem")));
+    assert_eq!(r.channels[0].source.as_deref(), Some("lead_vocal"));
+    for (conf, ov) in [(Some(0.7), false), (None, false), (Some(0.4), true)] {
+        let r = run(&c, Some(&t), &[vox(conf, ov)], &SetupConfig::default());
+        assert_eq!(stem_of(&r).stem, StemKind::LeadVocal, "{conf:?} {ov}");
+    }
+    // a guessed kick: its own stem, confidence scaled, said so
+    let mut k = chan(KICK, "28", "kick", CaptureTap::Processed, kick(61.0));
+    let sure = run(&c, Some(&t), &[k.clone()], &SetupConfig::default());
+    k.role_confidence = Some(0.3);
+    let guess = run(&c, Some(&t), &[k], &SetupConfig::default());
+    assert_eq!(stem_of(&guess).stem, StemKind::Kick);
+    assert!((stem_of(&guess).factor - 0.6).abs() < 1e-4);
+    assert!(guess.channels[0]
+        .notes
+        .iter()
+        .any(|n| n.contains("is a guess")));
+    let tune = |r: &SetupReport| items_of(r, AdviceKind::DrumTuning)[0].confidence;
+    assert!(
+        tune(&guess) < tune(&sure) * 0.7,
+        "{} vs {}",
+        tune(&guess),
+        tune(&sure)
+    );
+
+    // the reference's split inverted (backing 16 dB over lead, M076 FOH Holy): even a confident lead is compared
+    // with the whole vocals stem, and the report says why
+    t.fine.insert(StemKind::LeadVocal, stem_profile(-21.1));
+    t.fine.insert(StemKind::BackingVocal, stem_profile(-5.2));
+    let r = run(
+        &c,
+        Some(&t),
+        &[vox(Some(0.8), false)],
+        &SetupConfig::default(),
+    );
+    assert_eq!(stem_of(&r).stem, StemKind::Vocals);
+    assert!(
+        r.notes.iter().any(|n| n.contains("looks inverted")),
+        "{:?}",
+        r.notes
+    );
+    assert!(r.channels[0]
+        .notes
+        .iter()
+        .any(|n| n.contains("looks inverted")));
+    // a plausible split (lead over backing, the records) is used as is
+    t.fine.insert(StemKind::LeadVocal, stem_profile(-7.7));
+    t.fine.insert(StemKind::BackingVocal, stem_profile(-11.5));
+    let r = run(
+        &c,
+        Some(&t),
+        &[vox(Some(0.8), false)],
+        &SetupConfig::default(),
+    );
+    assert_eq!(stem_of(&r).stem, StemKind::LeadVocal);
+    assert!(!r.notes.iter().any(|n| n.contains("inverted")));
 }

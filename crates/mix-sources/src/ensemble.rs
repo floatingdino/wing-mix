@@ -119,7 +119,8 @@ pub fn resolve_vocal_roles(strips: &[StripInput], cls: &mut [Classification]) ->
         if let Some(t) = fixed {
             if t == SourceType::LeadVocal && fixed_lead.is_none() {
                 fixed_lead = Some(if s.name.trim().is_empty() {
-                    s.id.as_ref().map_or_else(|| format!("#{i}"), |id| id.to_string())
+                    s.id.as_ref()
+                        .map_or_else(|| format!("#{i}"), |id| id.to_string())
                 } else {
                     s.name.clone()
                 });
@@ -191,11 +192,7 @@ pub fn resolve_vocal_roles(strips: &[StripInput], cls: &mut [Classification]) ->
     for (rank, v) in scores.iter().enumerate() {
         let lead = rank == 0;
         let (conf, note) = if clear {
-            let gap = if lead {
-                margin
-            } else {
-                (top - v.score) / top
-            };
+            let gap = if lead { margin } else { (top - v.score) / top };
             (
                 (0.55 + 0.5 * gap).min(0.85),
                 if lead {

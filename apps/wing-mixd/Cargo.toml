@@ -28,6 +28,7 @@ mix-knowledge = { path = "../../crates/mix-knowledge" }
 mix-engine = { path = "../../crates/mix-engine" }
 mix-actuator = { path = "../../crates/mix-actuator" }
 mix-sources = { path = "../../crates/mix-sources" }
+mix-setup = { path = "../../crates/mix-setup" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 

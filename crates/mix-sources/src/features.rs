@@ -404,7 +404,8 @@ fn pitch_cue(d: &Descriptor, probs: &mut [f32; 9]) -> Option<String> {
     let p = d.pitch.as_ref().filter(|p| p.windows >= 4)?;
     let bass = FeatureClass::Bass.idx();
     let keys = FeatureClass::Keys.idx();
-    let mono = ((p.voiced_fraction - MONO_VOICED.0) / (MONO_VOICED.1 - MONO_VOICED.0)).clamp(0.0, 1.0);
+    let mono =
+        ((p.voiced_fraction - MONO_VOICED.0) / (MONO_VOICED.1 - MONO_VOICED.0)).clamp(0.0, 1.0);
     let mut keep = 0.15 + 0.85 * mono;
     let mut why = Vec::new();
     if mono < 1.0 {
@@ -591,7 +592,10 @@ mod tests {
             rms_dbfs: -40.0,
             pitch: pitch(0.66, 0.14, 98.0),
         };
-        assert_eq!(classify_descriptor(&d).unwrap().best(), FeatureClass::Guitar);
+        assert_eq!(
+            classify_descriptor(&d).unwrap().best(),
+            FeatureClass::Guitar
+        );
     }
 
     #[test]

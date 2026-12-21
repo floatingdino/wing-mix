@@ -28,21 +28,57 @@ fn conf(a: f32, b: f32, factor: f32) -> f32 {
     ((a.max(0.0) * b.max(0.0)).sqrt() * factor).clamp(0.0, 1.0)
 }
 
+/// The role the channel is compared as (M079), and the match-factor scale for a role that is only a guess. A
+/// lead/backing vocal whose part is unclear, or against a reference whose lead/backing split is not trusted, is
+/// compared as `vocal` (the whole vocals stem); another low-confidence role keeps its stem at lower confidence.
+fn effective_role(
+    c: &ChannelCapture,
+    reference: Option<&StemTargets>,
+    notes: &mut Vec<String>,
+) -> (String, f32) {
+    let role = c.source.clone().unwrap_or_else(|| c.name.clone());
+    let conf = c.role_confidence.unwrap_or(1.0);
+    if matches!(role.as_str(), "lead_vocal" | "backing_vocal") {
+        if !c.role_confident() {
+            notes.push(format!(
+                "lead or backing unclear (role confidence {conf:.2}): compared with the whole vocals stem (lead + \
+                 backing) rather than the {} stem; set the role for part-specific advice",
+                if role == "lead_vocal" { "lead" } else { "backing" }
+            ));
+            return ("vocal".into(), 1.0);
+        }
+        if let Some(why) = reference.and_then(super::inverted_vocal_split) {
+            notes.push(why);
+            return ("vocal".into(), 1.0);
+        }
+        return (role, 1.0);
+    }
+    if !c.role_confident() && c.source.is_some() {
+        let scale = (conf / mix_sources::ROLE_CONFIDENT).clamp(0.3, 1.0);
+        notes.push(format!(
+            "role '{role}' is a guess from the audio (confidence {conf:.2}): advice confidence × {scale:.2}; set the \
+             role if it is wrong"
+        ));
+        return (role, scale);
+    }
+    (role, 1.0)
+}
+
 pub(super) fn advise(
     ctx: &Ctx<'_>,
     c: &ChannelCapture,
     reference: Option<&StemTargets>,
 ) -> (ChannelAdvice, Vec<Want>) {
-    let role = c.source.clone().unwrap_or_else(|| c.name.clone());
     let set = ctx.settings(&c.strip);
     let mut adv = ChannelAdvice {
         strip: c.strip.clone(),
         name: c.name.clone(),
         source: c.source.clone(),
         stem: None,
-        notes: Vec::new(),
+        notes: c.role_notes.clone(),
         items: Vec::new(),
     };
+    let (role, role_scale) = effective_role(c, reference, &mut adv.notes);
     let mut wants = Vec::new();
     trim(ctx, c, &set, &mut adv);
     if idle(c) {
@@ -56,13 +92,15 @@ pub(super) fn advise(
     let Some(t) = reference else {
         return (adv, wants);
     };
-    let Some((m, stem, allowed)) = match_stem(&role, t, ctx.cfg, &mut adv.notes) else {
-        if adv.notes.is_empty() {
+    let n_notes = adv.notes.len();
+    let Some((mut m, stem, allowed)) = match_stem(&role, t, ctx.cfg, &mut adv.notes) else {
+        if adv.notes.len() == n_notes {
             adv.notes
                 .push(format!("no reference stem for role '{role}'"));
         }
         return (adv, wants);
     };
+    m.factor *= role_scale;
     let factor = m.factor;
     adv.stem = Some(m);
     let inst = Instrument::from_name(&c.summary.instrument);
