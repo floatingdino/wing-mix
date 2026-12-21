@@ -2,10 +2,10 @@
 id: M078
 title: Regularised EQ fit and slope-based low cut
 stage: S4
-status: todo
-owner: -
+status: in_progress
+owner: agent-M078
 depends: [M076]
-branch: -
+branch: task/M078
 model: opus
 ---
 
@@ -24,3 +24,4 @@ edge) with an instrument-sane range (kick ~30-60 Hz, vocals ~80-200 Hz).
 
 ## Log
 - 2026-12-21 coordinator: created from M076 objections (docs/milestones/setup-feedback.md).
+- 2026-12-21 agent-M078: started. Plan: offline harness from M076 measurements + cached reference profiles (no separation), then regularise eqfit (opposition penalty, band budget, cut cap, cut preference) and a slope-based low-cut corner.
