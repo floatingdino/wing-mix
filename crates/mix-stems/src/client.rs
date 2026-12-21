@@ -67,14 +67,15 @@ pub struct SidecarCommand {
 }
 
 impl SidecarCommand {
-    /// `uv run --project <state_dir>/stems python -m wingmix_stems`, with `TORCH_HOME`/`XDG_CACHE_HOME` pointing
+    /// `uv run --no-sync --project <state_dir>/stems python -m wingmix_stems` (`--no-sync`: a plain `uv run` re-syncs the
+    /// venv without the install profile's extra, which breaks the fine profile), with `TORCH_HOME`/`XDG_CACHE_HOME` pointing
     /// into the project so weights never land in `~/.cache` (offline at runtime: weights are already there).
     pub fn uv(state_dir: &Path) -> Self {
         let proj = state_dir.join("stems");
         let cache = proj.join("cache");
         SidecarCommand {
             program: "uv".into(),
-            args: ["run", "--project"]
+            args: ["run", "--no-sync", "--project"]
                 .iter()
                 .map(OsString::from)
                 .chain([proj.into_os_string()])

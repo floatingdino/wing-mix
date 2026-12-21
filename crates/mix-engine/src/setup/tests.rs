@@ -67,7 +67,7 @@ struct Knobs {
     fhc_hz: f64,
     gtr_verb_send_on: bool,
     noai_vox: bool,
-    kick_no_sends: bool,
+    snare_no_sends: bool,
 }
 
 impl Default for Knobs {
@@ -88,7 +88,7 @@ impl Default for Knobs {
             fhc_hz: 4500.0,
             gtr_verb_send_on: false,
             noai_vox: false,
-            kick_no_sends: false,
+            snare_no_sends: false,
         }
     }
 }
@@ -168,7 +168,7 @@ fn console(k: &Knobs) -> Console {
             send(sid("bus", 2), dly_on, dly_lvl),
             send(sid("main", 1), true, 0.0),
         ];
-        if n == KICK && k.kick_no_sends {
+        if n == SNARE && k.snare_no_sends {
             s.sends.clear();
             s.sends.push(send(sid("main", 1), true, 0.0));
         }
@@ -642,6 +642,32 @@ fn drum_tuning_both_directions_and_match() {
     );
 }
 
+/// M076: a reference kick 10 semitones away is not "tune down 10 semitones": too far to retune, EQ, half confidence.
+#[test]
+fn drum_tuning_too_far_to_retune() {
+    let c = console(&Knobs::default());
+    let t = targets(vec![(StemKind::Kick, stem(kick(36.0)))]);
+    let near = targets(vec![(StemKind::Kick, stem(kick(55.0)))]);
+    let yours = || chan(KICK, "Kick", "kick", CaptureTap::Processed, kick(64.0));
+    let r = run(&c, Some(&t), &[yours()], &SetupConfig::default());
+    let i = items_of(&r, AdviceKind::DrumTuning)[0];
+    assert!(
+        i.title.contains("too far to retune") && i.title.contains("36 Hz"),
+        "{}",
+        i.title
+    );
+    assert!(!i.title.contains("tune down"), "{}", i.title);
+    let rn = run(&c, Some(&near), &[yours()], &SetupConfig::default());
+    let n = items_of(&rn, AdviceKind::DrumTuning)[0];
+    assert!(n.title.contains("tune down ~3 semitones"), "{}", n.title);
+    assert!(
+        i.confidence < 0.6 * n.confidence,
+        "{} vs {}",
+        i.confidence,
+        n.confidence
+    );
+}
+
 #[test]
 fn drum_damping_both_directions() {
     let c = console(&Knobs::default());
@@ -693,6 +719,14 @@ fn trim_both_directions_and_nominal_without_stems() {
                 );
                 let v = f64_of(change(tr[0], "in/trim"));
                 assert_eq!(v > 0.0, d == "up", "{v}");
+                if d == "up" {
+                    // M076: up only to -12 dBFS peaks
+                    assert!(
+                        v <= f64::from(-12.0 - y.gain.true_peak_dbtp) + 1e-3,
+                        "{v} {:?}",
+                        y.gain
+                    );
+                }
                 // the remit envelope (6 dB per session) clamps big trims
                 assert!(v.abs() <= 6.0 + 1e-9, "{v}");
             }
@@ -1365,16 +1399,38 @@ fn reverb_send_level_and_missing_reverb() {
         panic!()
     };
     assert!(!needs_confirmation.is_empty(), "revive needs confirmation");
-    // a kick with no send to any reverb: advisory (the assistant does not patch)
-    let mut kref = kick(52.0);
-    kref.reverb = Some(verb(0.8, 10.0, 0.6, 8.0));
-    let tk = targets(vec![(StemKind::Kick, stem(kref))]);
+    // a snare with no send to any reverb: advisory (the assistant does not patch)
+    let snare = || {
+        let x = synth::drum_track(&synth::DrumSpec::snare(190.0), FS, 6.0, 0.5, 2);
+        capture(&[&x], FS, "snare_top", Some(120.0))
+    };
+    let mut sref = snare();
+    sref.reverb = Some(verb(0.8, 10.0, 0.6, 8.0));
+    let ts = targets(vec![(StemKind::Snare, stem(sref))]);
     let c = console(&Knobs {
-        kick_no_sends: true,
+        snare_no_sends: true,
         ..Knobs::default()
     });
     let r = run(
         &c,
+        Some(&ts),
+        &[chan(
+            SNARE,
+            "Snare",
+            "snare_top",
+            CaptureTap::Processed,
+            snare(),
+        )],
+        &SetupConfig::default(),
+    );
+    let m = r.item("setup:input.5:reverb.missing").expect("missing");
+    assert!(!m.actuation.is_actuatable());
+    // M076: kick (and bass) are kept dry: a reverb measured on the kick stem is not advised, the note says why
+    let mut kref = kick(52.0);
+    kref.reverb = Some(verb(1.2, 10.0, 0.6, 8.0));
+    let tk = targets(vec![(StemKind::Kick, stem(kref))]);
+    let r = run(
+        &c_default(),
         Some(&tk),
         &[chan(
             KICK,
@@ -1385,8 +1441,8 @@ fn reverb_send_level_and_missing_reverb() {
         )],
         &SetupConfig::default(),
     );
-    let m = r.item("setup:input.1:reverb.missing").expect("missing");
-    assert!(!m.actuation.is_actuatable());
+    assert!(items_of(&r, AdviceKind::Reverb).is_empty(), "{r:#?}");
+    assert!(r.channels[0].notes.iter().any(|n| n.contains("kept dry")));
 }
 
 #[test]
@@ -1682,4 +1738,170 @@ fn role_to_stem_table() {
     );
     assert_eq!(stem_for_role("speech"), None);
     let _ = ParamId::new("x");
+}
+
+/// M076 (real multitrack): drum mics through a song the drummer sat out peaked at -43..-56 dBFS and got "trim up
+/// 49 dB" plus tuning/EQ items measured on bleed. An idle input says so (advisory, low confidence) and is not
+/// compared.
+#[test]
+fn idle_input_is_flagged_not_compared() {
+    let t = targets(vec![(
+        StemKind::Guitar,
+        stem(melodic("electric_guitar", 0.3)),
+    )]);
+    let quiet = melodic("electric_guitar", 0.004); // peaks ~-48 dBFS
+    assert!(quiet.gain.peak_dbfs < -40.0, "{:?}", quiet.gain);
+    let r = run(
+        &c_default(),
+        Some(&t),
+        &[chan(
+            GTR,
+            "Gtr",
+            "electric_guitar",
+            CaptureTap::Input,
+            quiet,
+        )],
+        &SetupConfig::default(),
+    );
+    let ch = &r.channels[0];
+    assert_eq!(ch.items.len(), 1, "{ch:#?}");
+    let i = &ch.items[0];
+    assert_eq!(i.kind, AdviceKind::Trim);
+    assert!(i.title.contains("barely any signal"), "{}", i.title);
+    assert!(!i.actuation.is_actuatable() && i.confidence <= 0.3);
+    assert!(
+        ch.notes.iter().any(|n| n.contains("idle")),
+        "{:?}",
+        ch.notes
+    );
+    // a processed (post-fader) capture can be quiet for other reasons: still compared
+    let r = run(
+        &c_default(),
+        Some(&t),
+        &[chan(
+            GTR,
+            "Gtr",
+            "electric_guitar",
+            CaptureTap::Processed,
+            melodic("electric_guitar", 0.004),
+        )],
+        &SetupConfig::default(),
+    );
+    assert!(!r.channels[0].notes.iter().any(|n| n.contains("idle")));
+}
+
+/// M076: a channel 15-25 dB RMS away from its stem (a tom mic full of cymbals) gets no EQ items, a note instead;
+/// a moderate difference keeps its items at a lower confidence than a small one.
+#[test]
+fn eq_needs_comparable_spectra() {
+    let base = melodic("electric_guitar", 0.3);
+    let t = targets(vec![(StemKind::Guitar, stem(base.clone()))]);
+    let with = |bands: &[Band]| {
+        let mut y = base.clone();
+        add_curve(&mut y, bands);
+        chan(GTR, "Gtr", "electric_guitar", CaptureTap::Processed, y)
+    };
+    let pk = |freq: f32, gain_db: f32| Band::Peak {
+        freq,
+        gain_db,
+        q: 0.7,
+    };
+    // comb-like ±18 dB every half octave: not something three bands describe
+    let mut w = base.clone();
+    for (v, f) in w.tone.ltas_db.iter_mut().zip(ltas_centres()) {
+        *v += if (f.log2() * 2.0).floor() as i32 % 2 == 0 {
+            18.0
+        } else {
+            -18.0
+        };
+    }
+    let wild = chan(GTR, "Gtr", "electric_guitar", CaptureTap::Processed, w);
+    let r = run(&c_default(), Some(&t), &[wild], &SetupConfig::default());
+    assert!(items_of(&r, AdviceKind::Eq).is_empty(), "{r:#?}");
+    assert!(r.channels[0]
+        .notes
+        .iter()
+        .any(|n| n.contains("too different")));
+    let conf_of = |bands: &[Band]| {
+        let r = run(
+            &c_default(),
+            Some(&t),
+            &[with(bands)],
+            &SetupConfig::default(),
+        );
+        items_of(&r, AdviceKind::Eq)
+            .iter()
+            .map(|i| i.confidence)
+            .fold(0.0f32, f32::max)
+    };
+    let small = conf_of(&[pk(2500.0, 6.0)]);
+    let big = conf_of(&[pk(300.0, 12.0), pk(3000.0, -12.0)]);
+    assert!(small > 0.0 && big > 0.0 && big < small, "{big} vs {small}");
+}
+
+/// M076: a kick mic peaking at -10.5 dBFS (average -32) was told "trim up 5 dB" (to -6 dBFS peaks) from one song;
+/// trimming up stops at -12 dBFS peaks, so a source already peaking around -10 dBFS is left alone.
+#[test]
+fn no_trim_up_into_the_last_12_db() {
+    let one = melodic("lead_vocal", 1.0);
+    let g = 10f32.powf((-10.0 - one.gain.true_peak_dbtp) / 20.0);
+    let y = melodic("lead_vocal", g);
+    assert!((y.gain.true_peak_dbtp + 10.0).abs() < 0.5, "{:?}", y.gain);
+    assert!(y.gain.recommended_trim_db > 3.0, "{:?}", y.gain);
+    let r = run(
+        &c_default(),
+        None,
+        &[chan(VOX, "Vox", "lead_vocal", CaptureTap::Input, y)],
+        &SetupConfig::default(),
+    );
+    assert!(items_of(&r, AdviceKind::Trim).is_empty(), "{r:#?}");
+}
+
+/// M076 (real multitrack): the snare mic's pitch (139 Hz) sat on the rack tom's (136 Hz) while the same snare read
+/// 181 Hz in the FOH mix: the tom rings in the snare mic. Such a snare reading is not compared; on its own it is.
+#[test]
+fn snare_pitch_on_a_toms_is_not_compared() {
+    let drum = |spec: synth::DrumSpec, role: &str| {
+        let x = synth::drum_track(&spec, FS, 6.0, 0.5, 2);
+        capture(&[&x], FS, role, Some(120.0))
+    };
+    let t = targets(vec![(
+        StemKind::Snare,
+        stem(drum(synth::DrumSpec::snare(181.0), "snare")),
+    )]);
+    let snare = chan(
+        SNARE,
+        "Snare",
+        "snare_top",
+        CaptureTap::Processed,
+        drum(synth::DrumSpec::snare(139.0), "snare_top"),
+    );
+    let tom = chan(
+        6,
+        "Tom 1",
+        "tom_rack",
+        CaptureTap::Processed,
+        drum(synth::DrumSpec::tom(136.0), "tom_rack"),
+    );
+    let c = c_default();
+    let alone = run(
+        &c,
+        Some(&t),
+        std::slice::from_ref(&snare),
+        &SetupConfig::default(),
+    );
+    assert!(
+        alone
+            .item("setup:input.5:drum.tuning")
+            .is_some_and(|i| i.title.contains("tune up")),
+        "{alone:#?}"
+    );
+    let both = run(&c, Some(&t), &[snare, tom], &SetupConfig::default());
+    assert!(both.item("setup:input.5:drum.tuning").is_none());
+    let ch = both.channels.iter().find(|c| c.name == "Snare").unwrap();
+    assert!(
+        ch.notes.iter().any(|n| n.contains("Tom 1")),
+        "{:?}",
+        ch.notes
+    );
 }

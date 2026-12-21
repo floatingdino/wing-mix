@@ -2,10 +2,12 @@
 //!
 //! Per hit ([`crate::onsets`]):
 //! - **Fundamental**: Hann-windowed, zero-padded (2^16) power spectrum of the body (peak + 40 ms .. + 340 ms,
-//!   past the pitch glide); the lowest spectral peak within 12 dB of the strongest peak in the instrument's
-//!   range (and 6 dB above the range's median, so wire/bleed noise is not taken for a mode), parabolically
-//!   interpolated. Membrane overtones (1.59, 2.14 × f0) are weaker and higher, so the lowest strong peak is
-//!   the (0,1) mode the drum is tuned by.
+//!   past the pitch glide; snare: + 20 .. + 120 ms, before the toms' sympathetic ring takes over); the lowest
+//!   spectral peak within 12 dB of the strongest peak in the instrument's range (and 6 dB above the range's
+//!   median, so wire/bleed noise is not taken for a mode, and 3 dB above its own flanks within an octave, so
+//!   ripple on a broad body hump is not either), parabolically interpolated.
+//!   Membrane overtones (1.59, 2.14 × f0) are weaker and higher, so the lowest strong peak is the (0,1) mode the
+//!   drum is tuned by.
 //! - **Attack pitch / glide**: interpolated zero crossings of the hit band-passed around the settled pitch over
 //!   its first ~2.5 periods after the peak; glide = cents from the settled pitch.
 //! - **Dominant resonance and ring**: strongest peak in the wider resonance range (snare: up to 1.2 kHz, the
@@ -23,11 +25,19 @@ use crate::onsets::Hit;
 use crate::util::{bandpass, median, parabolic, pow_db, std_dev, Fft};
 use crate::Instrument;
 
-/// Body window start after the peak (s).
-const BODY_START_S: f32 = 0.04;
-/// Body window length (s).
-const BODY_LEN_S: f32 = 0.3;
+/// Body window (start after the peak, length; s). Kick and toms: past the pitch glide. Snare: early and short
+/// (M076, real multitrack): a snare's own fundamental is gone within ~150 ms, and later the snare mic's spectrum
+/// is the toms ringing in sympathy (136 Hz in the snare mic, the rack tom's pitch, against 175 Hz 20-120 ms after
+/// the hit and 181 Hz in the FOH mix's snare).
+fn body_window(i: Instrument) -> (f32, f32) {
+    match i {
+        Instrument::Snare => (0.02, 0.1),
+        _ => (0.04, 0.3),
+    }
+}
 const NFFT: usize = 1 << 16;
+/// Hits counted for the pitch: within this of the p98 hit level (dB).
+const LOUD_HITS_DB: f32 = 12.0;
 
 /// Per-hit tuning measurement.
 #[derive(Clone, Debug)]
@@ -112,12 +122,37 @@ fn lowest_strong_peak(
             && db[i] > db[i + 1]
             && db[i] >= mx - rel_db
             && db[i] - med >= min_prom_db
+            && local_prominence(&db, i) >= LOCAL_PROM_DB
         {
             let (fi, _) = parabolic(&db, i);
             return Some((fi * df, db[i] - med));
         }
     }
     None
+}
+
+/// A fundamental candidate must rise this far (dB) above the deeper of its two flanks within an octave either side
+/// ([`local_prominence`]). Fine ripple on a broad body hump (real kicks with a pitch glide or sub enhancement) is
+/// ~1 dB; a drum mode stands several dB clear (M076).
+const LOCAL_PROM_DB: f32 = 3.0;
+
+/// Topographic prominence of the local max `i` within one octave either side: its height above the higher of the
+/// two saddles (the lowest point on each side before the spectrum rises above it, or the window edge).
+fn local_prominence(db: &[f32], i: usize) -> f32 {
+    let (lo, hi) = ((i / 2).max(1), (i * 2).min(db.len() - 1));
+    let saddle = |it: &mut dyn Iterator<Item = usize>| {
+        let mut m = db[i];
+        for j in it {
+            if db[j] > db[i] {
+                break;
+            }
+            m = m.min(db[j]);
+        }
+        m
+    };
+    let left = saddle(&mut (lo..i).rev());
+    let right = saddle(&mut (i + 1..=hi));
+    db[i] - left.max(right)
 }
 
 /// Strongest peak in `[lo, hi]` (Hz).
@@ -230,7 +265,8 @@ pub fn analyse(
     let mut fft = Fft::new(NFFT);
     let df = fs / NFFT as f32;
     let mut p = Vec::new();
-    let body_w = crate::util::hann((BODY_LEN_S * fs) as usize);
+    let (body_start, body_len) = body_window(inst);
+    let body_w = crate::util::hann((body_len * fs) as usize);
     let mut out = Vec::with_capacity(hits.len());
     for h in hits {
         let mut ht = HitTuning {
@@ -243,7 +279,7 @@ pub fn analyse(
             click_db: f32::NAN,
             prominence_db: 0.0,
         };
-        let bs = h.peak + (BODY_START_S * fs) as usize;
+        let bs = h.peak + (body_start * fs) as usize;
         let be = (bs + body_w.len()).min(h.end);
         if be > bs + (0.08 * fs) as usize {
             let w = crate::util::hann(be - bs);
@@ -273,8 +309,19 @@ pub fn analyse(
         ht.click_db = pow_db(band / total.max(1e-20));
         out.push(ht);
     }
-    let f0s: Vec<f32> = out.iter().filter_map(|h| h.fundamental_hz).collect();
+    // the pitch is the loud hits' (within LOUD_HITS_DB of the p98 hit level): quieter "hits" are ghost notes and
+    // other drums bleeding into the mic (M076: snare mic hits 20 dB down read 120-150 Hz, the toms; the loud
+    // ones 175-180 Hz, the snare). p98, not p90: a rarely played tom's own hits can be under 10 % of what its
+    // mic picks up (Holy Forever: p90 read the snare bleed, 181 Hz, for a 120 Hz tom).
+    let peaks: Vec<f32> = out.iter().map(|h| h.peak_db).collect();
+    let loud = crate::util::percentile(&peaks, 0.98) - LOUD_HITS_DB;
+    let f0s: Vec<f32> = out
+        .iter()
+        .filter(|h| h.peak_db >= loud)
+        .filter_map(|h| h.fundamental_hz)
+        .collect();
     let n_pitched = f0s.len();
+    let n_loud = out.iter().filter(|h| h.peak_db >= loud).count();
     if n_pitched == 0 {
         return None;
     }
@@ -293,13 +340,13 @@ pub fn analyse(
     let cents: Vec<f32> = f0s.iter().map(|f| 1200.0 * (f / f0).log2()).collect();
     let prom = median(
         &out.iter()
-            .filter(|h| h.fundamental_hz.is_some())
+            .filter(|h| h.fundamental_hz.is_some() && h.peak_db >= loud)
             .map(|h| h.prominence_db)
             .collect::<Vec<_>>(),
     );
     let confidence = ((n_pitched as f32 / 6.0).min(1.0)
         * ((prom - 6.0) / 12.0).clamp(0.3, 1.0)
-        * (n_pitched as f32 / hits.len() as f32).max(0.3)
+        * (n_pitched as f32 / n_loud.max(1) as f32).max(0.3)
         * bleed_factor)
         .clamp(0.0, 1.0);
     Some(DrumReport {
@@ -429,6 +476,77 @@ mod tests {
             "{} {}",
             r.level_sd_db,
             r.pitch_sd_cents
+        );
+    }
+
+    /// A produced kick (M076, real reference stems): a broad body hump (flat from ~33 to ~56 Hz, centre ~46 Hz) with
+    /// fine ripple from the zero-padded FFT. The old "lowest local max within 12 dB" rule took a ripple at the low
+    /// edge of the search range (35 Hz); a peak must stand out from its own neighbourhood.
+    #[test]
+    fn broad_kick_hump_is_not_read_at_the_range_edge() {
+        let df = 48_000.0 / NFFT as f32;
+        let p: Vec<f32> = (0..NFFT / 2 + 1)
+            .map(|i| {
+                let f = (i as f32 * df).max(1.0);
+                let oct = (f / 46.0).log2();
+                // flat-topped hump: -2.5 dB at 33 Hz and 64 Hz, -12 dB/oct beyond
+                let body =
+                    -2.5 * (oct / 0.48).powi(4).min(1.0) - 12.0 * (oct.abs() - 0.48).max(0.0);
+                let ripple = 0.4 * (2.0 * std::f32::consts::PI * f / 2.9).sin();
+                10f32.powf((body + ripple) / 10.0)
+            })
+            .collect();
+        let (lo, hi, _) = ranges(Instrument::Kick);
+        let (f, _) = lowest_strong_peak(&p, df, lo, hi, 12.0, 6.0).expect("a peak");
+        assert!((f - 46.0).abs() < 6.0, "picked {f} Hz");
+        // a clean drum mode is still found below a stronger overtone
+        let q: Vec<f32> = (0..NFFT / 2 + 1)
+            .map(|i| {
+                let f = i as f32 * df;
+                let mode = |c: f32, g: f32| g / (1.0 + ((f - c) / 1.5).powi(2));
+                mode(98.0, 0.5) + mode(156.0, 1.0) + 1e-6
+            })
+            .collect();
+        let (f, _) = lowest_strong_peak(&q, df, 60.0, 350.0, 12.0, 6.0).expect("a peak");
+        assert!((f - 98.0).abs() < 1.0, "picked {f} Hz");
+    }
+
+    /// M076 (real snare mic): the loud hits read the snare (175-180 Hz), the many hits 20 dB down (ghost notes,
+    /// toms bleeding in) read the toms (120-150 Hz) and pulled the median there. The pitch is the loud hits'.
+    #[test]
+    fn quiet_bleed_hits_do_not_set_the_pitch() {
+        let fs = 48000.0;
+        let snare = drum_track(&DrumSpec::snare(180.0), fs, 12.0, 1.0, 3);
+        let mut toms = drum_track(&DrumSpec::tom(136.0), fs, 12.0, 0.25, 4);
+        // shift the tom hits off the snare's and bring them 20 dB down; three for every snare hit
+        toms.rotate_right((0.125 * fs) as usize);
+        let x: Vec<f32> = snare.iter().zip(&toms).map(|(a, b)| a + 0.1 * b).collect();
+        let hits = detect(&x, fs, &OnsetParams::for_instrument(Instrument::Snare));
+        let r = analyse(&x, fs, Instrument::Snare, &hits, 1.0).expect("report");
+        assert!(r.n_hits > r.n_pitched, "{} {}", r.n_hits, r.n_pitched);
+        assert!(
+            (r.fundamental_hz - 180.0).abs() < 6.0,
+            "{}",
+            r.fundamental_hz
+        );
+    }
+
+    /// M076 (Holy Forever, rack tom mic): the tom is played rarely, the snare bleeds in on every backbeat. The
+    /// loud-hit reference must be the tom's own hits, not the bleed's level.
+    #[test]
+    fn rare_tom_hits_set_the_pitch_over_frequent_bleed() {
+        let fs = 48000.0;
+        let tom = drum_track(&DrumSpec::tom(120.0), fs, 30.0, 6.0, 5);
+        let mut snare = drum_track(&DrumSpec::snare(180.0), fs, 30.0, 0.5, 6);
+        snare.rotate_right((0.25 * fs) as usize);
+        let x: Vec<f32> = tom.iter().zip(&snare).map(|(a, b)| a + 0.15 * b).collect();
+        let hits = detect(&x, fs, &OnsetParams::for_instrument(Instrument::Tom));
+        let r = analyse(&x, fs, Instrument::Tom, &hits, 1.0).expect("report");
+        assert!(r.n_hits >= 30, "{}", r.n_hits);
+        assert!(
+            (r.fundamental_hz - 120.0).abs() < 5.0,
+            "{}",
+            r.fundamental_hz
         );
     }
 

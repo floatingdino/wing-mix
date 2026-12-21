@@ -125,6 +125,9 @@ checksum-verified downloader into `<state>/stems/cache/audio-separator-models`, 
   louder (`bleed_db` ≤ 0); confidence = clean (−20 dB bleed → 1, 0 dB → 0) × present (≥ −30 dB rel. mix → 1,
   ≤ −50 → 0). It is a spectral-overlap proxy, not a measured SDR: two instruments sharing a band (snare and toms)
   read as bleed even when well separated, so use it to rank and gate, not as an absolute.
+  M076 replaced the long-term comparison with a time-resolved one (per 3 s window and ERB band, leakage = cells
+  where the siblings are >= 10 dB louder; presence from the p90 level): on real songs the long-term version gave
+  toms, backing vocals, bass and cymbals confidence 0 because a sibling was louder on average.
 
 ## 7. Licences summary
 
@@ -135,6 +138,8 @@ fine for the intended use (local analysis of a user's reference on their own mac
 shipped with the app); the installer downloads them on the user's machine only after approval. Do not bundle them.
 
 ## 8. Open / to measure (needs the approved download)
+
+Measured in M076 (docs/milestones/setup-feedback.md): wall time, peak memory and per-pass times on three songs.
 
 - Wall time of the `fine` cascade on a 4-min song on an M1 (MPS and CPU); target < 10 min. Estimate from vendor
   figures: BS-Roformer-SW is the heavy pass (~2–4 min on MPS); MDX23C and the karaoke pass run on one stem each.

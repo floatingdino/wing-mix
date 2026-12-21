@@ -291,10 +291,11 @@ impl StemKind {
     }
 }
 
-/// How trustworthy a separated stem is (M072): `bleed_db` is the fraction of the stem's energy (dB, <= 0) that lies
-/// in ERB bands where its siblings (the parent's other children; the other coarse stems for a coarse stem) are
-/// louder than it, i.e. energy that is likely leakage. `confidence` in 0..=1 combines low bleed (<= -20 dB → 1,
-/// 0 dB → 0) with presence (stem level >= -30 dB rel. mix → 1, <= -50 dB → 0, i.e. an absent instrument).
+/// How trustworthy a separated stem is (M072, time-resolved since M076): `bleed_db` is the fraction of the stem's
+/// energy (dB, <= 0) that lies in (analysis window, ERB band) cells where its siblings (the parent's other
+/// children; the other coarse stems for a coarse stem) are at least 10 dB louder, i.e. a faint copy of them that is
+/// likely leakage. `confidence` in 0..=1 combines low bleed (<= -20 dB → 1, 0 dB → 0) with presence (the stem's
+/// loud windows, p90 level, >= -30 dB rel. mix → 1, <= -50 dB → 0, i.e. an absent instrument).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StemQuality {
     pub bleed_db: f32,

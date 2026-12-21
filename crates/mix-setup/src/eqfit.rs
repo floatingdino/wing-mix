@@ -31,11 +31,26 @@ pub struct EqFitOptions {
     pub allow_shelves: bool,
     /// Peaks/shelves smaller than this are not added.
     pub min_gain_db: f32,
+    /// Largest cut (and boost) of a band (dB, magnitude).
     pub max_gain_db: f32,
+    /// Largest boost (dB) when lower than `max_gain_db` ("cut before boost"): the fit itself respects it, so the
+    /// bands it returns are a consistent solution (capping a fitted boost afterwards leaves its neighbours
+    /// compensating for a boost that is not there; M076).
+    pub max_boost_db: Option<f32>,
     pub q_min: f32,
     pub q_max: f32,
     /// Stop once the weighted RMS error is below this.
     pub target_rms_db: f32,
+}
+
+impl EqFitOptions {
+    /// A band gain clamped to the cut/boost limits.
+    pub fn clamp_gain(&self, g: f32) -> f32 {
+        let boost = self
+            .max_boost_db
+            .map_or(self.max_gain_db, |b| b.min(self.max_gain_db));
+        g.clamp(-self.max_gain_db, boost)
+    }
 }
 
 impl Default for EqFitOptions {
@@ -47,6 +62,7 @@ impl Default for EqFitOptions {
             allow_shelves: true,
             min_gain_db: 1.0,
             max_gain_db: 15.0,
+            max_boost_db: None,
             q_min: 0.4,
             q_max: 10.0,
             target_rms_db: 0.3,
@@ -112,7 +128,7 @@ impl Band {
 
     fn with(&self, p: &[f32], o: &EqFitOptions) -> Band {
         let f = p[0].exp2().clamp(20.0, 20000.0);
-        let g = |v: f32| v.clamp(-o.max_gain_db, o.max_gain_db);
+        let g = |v: f32| o.clamp_gain(v);
         match *self {
             Band::LowCut { slope, .. } => Band::LowCut {
                 freq: f.min(1000.0),
@@ -369,7 +385,15 @@ fn greedy(pb: &Problem<'_>, mut bands: Vec<Band>, shelves_first: bool) -> Vec<Ba
             cands.push(best_shelf(pb, &bands, &r, true));
         }
         if n_pk < o.max_peaks && !(shelf_phase && !cands.is_empty()) {
-            cands.extend(peaks_from_residual(pb, &r, 3));
+            // not on top of a peak already placed (two bells a tenth of an octave apart doubling one cut)
+            cands.extend(peaks_from_residual(pb, &r, 3).into_iter().filter(|c| {
+                bands.iter().all(|b| match (b, c) {
+                    (Band::Peak { freq: a, .. }, Band::Peak { freq: f, .. }) => {
+                        (f / a).log2().abs() >= 0.5
+                    }
+                    _ => true,
+                })
+            }));
         }
         let mut best: Option<(f32, Vec<Band>)> = None;
         for c in cands {
@@ -405,7 +429,55 @@ fn greedy(pb: &Problem<'_>, mut bands: Vec<Band>, shelves_first: bool) -> Vec<Ba
     // explain features the later bands should take (a local minimum the greedy cannot leave).
     let all: Vec<usize> = (0..bands.len()).collect();
     pb.refine(&mut bands, &all, 150);
+    merge_stacked(pb, &mut bands);
     bands
+}
+
+/// Peaks of the same sign less than half an octave apart become one (the joint refinement can slide two bands
+/// onto one place to go beyond the gain limit; M076). The merged band sits at their gain-weighted log-mean
+/// frequency with the summed gain (clamped) and the broader Q, refined alone.
+fn merge_stacked(pb: &Problem<'_>, bands: &mut Vec<Band>) {
+    loop {
+        let mut pair = None;
+        'find: for i in 0..bands.len() {
+            for j in i + 1..bands.len() {
+                if let (
+                    Band::Peak {
+                        freq: fa,
+                        gain_db: ga,
+                        q: qa,
+                    },
+                    Band::Peak {
+                        freq: fb,
+                        gain_db: gb,
+                        q: qb,
+                    },
+                ) = (bands[i], bands[j])
+                {
+                    if ga.signum() == gb.signum() && (fa / fb).log2().abs() < 0.5 {
+                        let w = ga.abs() / (ga.abs() + gb.abs()).max(1e-6);
+                        let f = (w * fa.log2() + (1.0 - w) * fb.log2()).exp2();
+                        pair = Some((
+                            i,
+                            j,
+                            Band::Peak {
+                                freq: f,
+                                gain_db: pb.o.clamp_gain(ga + gb),
+                                q: qa.min(qb),
+                            },
+                        ));
+                        break 'find;
+                    }
+                }
+            }
+        }
+        let Some((i, j, merged)) = pair else {
+            return;
+        };
+        bands.remove(j);
+        bands[i] = merged;
+        pb.refine(bands, &[i], 60);
+    }
 }
 
 fn best_shelf(pb: &Problem<'_>, bands: &[Band], r: &[f32], high: bool) -> Band {
@@ -429,7 +501,7 @@ fn best_shelf(pb: &Problem<'_>, bands: &[Band], r: &[f32], high: bool) -> Band {
             }
         }
         if wa > 0.0 && wb > 0.0 {
-            let g = (a / wa - b / wb).clamp(-pb.o.max_gain_db, pb.o.max_gain_db);
+            let g = pb.o.clamp_gain(a / wa - b / wb);
             let band = if high {
                 Band::HighShelf {
                     freq: f,
@@ -512,7 +584,8 @@ fn peak_at(pb: &Problem<'_>, r: &[f32], i: usize) -> Band {
     let q = (2f32.powf(bw)).sqrt() / (2f32.powf(bw) - 1.0);
     Band::Peak {
         freq: pb.f[i],
-        gain_db: g,
+        // M076: a deep notch in the residual (-17 dB) was returned as is when no refinement step improved on it
+        gain_db: pb.o.clamp_gain(g),
         q: q.clamp(pb.o.q_min, pb.o.q_max),
     }
 }
@@ -576,6 +649,78 @@ mod tests {
         match r.bands[0] {
             Band::LowCut { freq, .. } => assert!((freq / 90.0).log2().abs() < 0.2, "{freq}"),
             b => panic!("{b:?}"),
+        }
+    }
+
+    /// M076: a deep notch and a big bump in the target never come back beyond the gain limits, and with a boost
+    /// cap the fit itself stays under it.
+    #[test]
+    fn gains_stay_within_the_cut_and_boost_limits() {
+        let f = grid();
+        let t: Vec<f32> = f
+            .iter()
+            .map(|&x| {
+                let notch = Band::Peak {
+                    freq: 1050.0,
+                    gain_db: -26.0,
+                    q: 3.0,
+                };
+                let bump = Band::Peak {
+                    freq: 150.0,
+                    gain_db: 10.0,
+                    q: 1.0,
+                };
+                notch.mag_db(48000.0, x) + bump.mag_db(48000.0, x)
+            })
+            .collect();
+        let o = EqFitOptions {
+            max_peaks: 3,
+            max_gain_db: 12.0,
+            max_boost_db: Some(6.0),
+            ..EqFitOptions::default()
+        };
+        let r = fit(&f, &t, None, &o);
+        for b in &r.bands {
+            let g = b.gain();
+            assert!((-12.0 - 1e-3..=6.0 + 1e-3).contains(&g), "{b:?}");
+        }
+        // one cut for the notch, not two stacked bells
+        let near: Vec<&Band> = r
+            .peaks()
+            .filter(|b| matches!(b, Band::Peak { freq, .. } if (freq / 1050.0).log2().abs() < 0.5))
+            .collect();
+        assert_eq!(near.len(), 1, "{:?}", r.bands);
+    }
+
+    /// M076 (real tom/bass channels): when the target needs more than the boost cap, the joint refinement stacked
+    /// two capped bells on one frequency (+6 and +6 dB at 75 Hz), getting round the cap. One band per place.
+    #[test]
+    fn no_stacked_bells_beyond_the_cap() {
+        let f = grid();
+        for (fc, g) in [(75.0f32, 16.0f32), (290.0, -26.0)] {
+            let t: Vec<f32> = f
+                .iter()
+                .map(|&x| {
+                    Band::Peak {
+                        freq: fc,
+                        gain_db: g,
+                        q: 1.2,
+                    }
+                    .mag_db(48000.0, x)
+                })
+                .collect();
+            let o = EqFitOptions {
+                max_peaks: 3,
+                max_gain_db: 12.0,
+                max_boost_db: Some(6.0),
+                ..EqFitOptions::default()
+            };
+            let r = fit(&f, &t, None, &o);
+            let near = r
+                .peaks()
+                .filter(|b| matches!(b, Band::Peak { freq, .. } if (freq / fc).log2().abs() < 0.5))
+                .count();
+            assert!(near <= 1, "{fc} Hz: {:?}", r.bands);
         }
     }
 

@@ -9,7 +9,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Bump when a field or its meaning changes (stored reference summaries with another version are ignored).
-pub const SETUP_SUMMARY_VERSION: u32 = 1;
+pub const SETUP_SUMMARY_VERSION: u32 = 2;
 
 /// Gain staging of the source as captured (dBFS at the capture point).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

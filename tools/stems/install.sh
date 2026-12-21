@@ -121,7 +121,8 @@ export TORCH_HOME="$proj/cache/torch" XDG_CACHE_HOME="$proj/cache" UV_PYTHON_PRE
 run uv python install 3.12
 run uv sync --project "$proj" --python 3.12 "${extra[@]}"
 # One-shot weight fetch (the only other network access).
-run uv run --project "$proj" python -m wingmix_stems --fetch-weights "$fetch"
+# --no-sync: a plain `uv run` re-syncs without the profile extra and downgrades numpy (fine profile).
+run uv run --no-sync --project "$proj" python -m wingmix_stems --fetch-weights "$fetch"
 
 if [ "$dry" != 1 ]; then
   if [ "$profile" = fine ]; then

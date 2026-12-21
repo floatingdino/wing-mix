@@ -34,8 +34,9 @@ use crate::status::atomic_write;
 pub const DEFAULT_CAPTURE_S: f64 = 8.0;
 /// Shortest capture worth measuring (s).
 pub const MIN_CAPTURE_S: f64 = 2.0;
-/// A strip whose capture peaks below this is treated as silent (not measured).
-const SILENT_PEAK: f32 = 1.0e-4; // -80 dBFS
+/// A strip whose capture peaks below this is treated as silent (not measured). -60 dBFS: an unused or muted input's
+/// hiss (M076: a muted talkback mic peaking at -73 dBFS got "trim up 66 dB").
+const SILENT_PEAK: f32 = 1.0e-3; // -60 dBFS
 /// Persisted dismissals.
 pub const DISMISSED_FILE: &str = "setup-dismissed.json";
 /// The install command the GUI/CLI point at for the fine profile.
@@ -174,7 +175,10 @@ pub fn measure(
             continue;
         }
         if peak < SILENT_PEAK {
-            notes.push(format!("{name}: silent during the capture, skipped"));
+            notes.push(format!(
+                "{name}: silent during the capture (peak {:.0} dBFS), skipped",
+                20.0 * peak.max(1e-9).log10()
+            ));
             continue;
         }
         let role = classify_role(kb, &name, Some((a, sample_rate)));
@@ -484,8 +488,7 @@ pub fn sim_console(
 }
 
 /// Offline report: the multitrack recording (pre-processing audio, [`CaptureTap::Input`]) against a reference's
-/// stems, with the console state of `scene`. `last_s` limits the analysis to the loudest-looking tail (the whole
-/// recording when `None`).
+/// stems, with the console state of `scene`. Returns the measured channels (`--measurements`) and the report.
 pub fn offline_report(
     kb: &'static KnowledgeBase,
     reference: Option<&StemTargets>,
@@ -493,7 +496,7 @@ pub fn offline_report(
     scene: Option<&str>,
     scrutiny: f32,
     mut progress: impl FnMut(f64),
-) -> Result<(SetupReport, Computed), String> {
+) -> Result<(Vec<ChannelCapture>, Computed), String> {
     let (mt, names) = load_multitrack(multitrack)?;
     let sim = sim_console(&mt, &names, scene)?;
     let surface: Arc<dyn Surface> = sim;
@@ -502,17 +505,19 @@ pub fn offline_report(
         .enumerate()
         .map(|(i, n)| (StripId::new("input", i as u32 + 1), n.clone()))
         .collect();
+    let sample_rate = mt.sample_rate;
+    // moved, not cloned: a 25-track, 5-minute recording is ~1.4 GB of f32 (M076)
     let audio: Vec<(StripId, Vec<f32>)> = mt
         .tracks
-        .iter()
+        .into_iter()
         .enumerate()
-        .map(|(i, t)| (StripId::new("input", i as u32 + 1), t.audio.clone()))
+        .map(|(i, t)| (StripId::new("input", i as u32 + 1), t.audio))
         .collect();
     let (chans, notes) = measure(
         kb,
         &audio,
         &strip_names,
-        mt.sample_rate,
+        sample_rate,
         CaptureTap::Input,
         None,
         &mut progress,
@@ -532,7 +537,7 @@ pub fn offline_report(
         &cfg,
     )?;
     let computed = Computed {
-        report: rep.clone(),
+        report: rep,
         computed_unix: crate::status::unix_now(),
         reference: None,
         measured: chans
@@ -542,7 +547,7 @@ pub fn offline_report(
         notes,
         applied: BTreeSet::new(),
     };
-    Ok((rep, computed))
+    Ok((chans, computed))
 }
 
 /// Markdown rendering of a report (`wing-mix-cli setup-report --format md`).
@@ -664,6 +669,39 @@ mod tests {
         );
         assert!(s2.get("other").is_empty());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn noise_only_strips_are_not_measured() {
+        let kb = KnowledgeBase::embedded();
+        let sr = 48_000u32;
+        // a muted mic's hiss at -70 dBFS peak, and a real (if quiet) source peaking at -30 dBFS
+        let hiss: Vec<f32> = (0..sr * 3)
+            .map(|i| 3.0e-4 * (((i as u64 * 2_654_435_761) % 1000) as f32 / 500.0 - 1.0))
+            .collect();
+        let tone: Vec<f32> = (0..sr * 3)
+            .map(|i| 0.03 * (i as f32 * 0.05).sin())
+            .collect();
+        let (a, b) = (StripId::new("input", 1), StripId::new("input", 2));
+        let names = BTreeMap::from([
+            (a.clone(), "MD".to_string()),
+            (b.clone(), "KEYS".to_string()),
+        ]);
+        let (chans, notes) = measure(
+            kb,
+            &[(a, hiss), (b.clone(), tone)],
+            &names,
+            sr,
+            CaptureTap::Input,
+            None,
+            |_| {},
+        );
+        assert_eq!(chans.len(), 1);
+        assert_eq!(chans[0].strip, b);
+        assert!(
+            notes.len() == 1 && notes[0].starts_with("MD: silent"),
+            "{notes:?}"
+        );
     }
 
     #[test]

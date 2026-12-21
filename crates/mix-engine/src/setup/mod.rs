@@ -521,6 +521,8 @@ pub(crate) mod th {
     /// Drum tuning: semitones (kick, toms) / snare.
     pub const TUNE_ST: f32 = 1.0;
     pub const TUNE_SNARE_ST: f32 = 1.5;
+    /// Beyond this (semitones, not scaled) a drum cannot be retuned to the reference: advice says EQ, confidence /2.
+    pub const MAX_RETUNE_ST: f32 = 6.0;
     /// Ring-time ratio.
     pub const RING_RATIO: f32 = 2.0;
     /// Trim (dB) off the preamp target.
@@ -530,6 +532,10 @@ pub(crate) mod th {
     /// EQ: weighted RMS tonal difference (dB) worth a move, and the smallest band gain (dB).
     pub const EQ_RMS_DB: f32 = 1.5;
     pub const EQ_BAND_DB: f32 = 2.0;
+    /// EQ (not scaled): above this RMS difference (dB) no EQ is advised; above `EQ_TRUST_RMS_DB` the items'
+    /// confidence falls as `EQ_TRUST_RMS_DB / rms` (M076).
+    pub const EQ_MAX_RMS_DB: f32 = 12.0;
+    pub const EQ_TRUST_RMS_DB: f32 = 6.0;
     /// Compression score difference.
     pub const COMP_SCORE: f32 = 0.25;
     /// Transient-to-body difference (dB) for attack advice.

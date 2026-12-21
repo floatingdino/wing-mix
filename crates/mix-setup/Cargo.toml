@@ -13,6 +13,8 @@ realfft = { workspace = true }
 criterion = { workspace = true }
 # Ground truth only: render known EQ / compressor settings through the real WING blocks.
 wing-blocks = { workspace = true }
+# Real-multitrack regression (M076; skips when the local fixtures are absent).
+mix-fixtures = { path = "../mix-fixtures" }
 
 [[bench]]
 name = "setup"

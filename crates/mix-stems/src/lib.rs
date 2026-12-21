@@ -36,8 +36,8 @@ pub use client::{
 };
 pub use install::{default_state_dir, installed_info, installed_model, InstallInfo, Profile};
 pub use provider::{
-    cascade_names, cascade_spec, default_version, fill_quality, stem_quality, StemConfig,
-    StemDepth, StemSeparator, CASCADES_JSON,
+    band_frames, cascade_names, cascade_spec, default_version, fill_quality, stem_quality,
+    stem_quality_frames, BandFrames, StemConfig, StemDepth, StemSeparator, CASCADES_JSON,
 };
 
 /// What happened with stems for a profile (for the GUI's "stems unavailable (why)").
