@@ -471,6 +471,10 @@ fn fine_cascade_tree_quality_and_cache() {
         serde_json::from_slice(&std::fs::read(entries[0].path().join("meta.json")).unwrap())
             .unwrap();
     assert_eq!(meta["passes"].as_array().unwrap().len(), 3);
+    // a short reference is separated in one piece (M086 chunks only inputs longer than the spec's `chunk.seconds`)
+    for p in meta["passes"].as_array().unwrap() {
+        assert_eq!(p["chunks"], 1, "{p}");
+    }
     assert!(meta["stems"]["drums/kick"]
         .as_str()
         .unwrap()

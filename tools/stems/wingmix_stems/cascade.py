@@ -9,10 +9,13 @@ Level handling: the pass input is pre-scaled to a 0.5 peak (backends that normal
 the outputs are scaled back, then by the least-squares gain that makes them sum to the input (clamped to x0.25..4;
 reported per pass). Children therefore keep their level relative to the mix.
 
-Chunking (M086): a spec may carry ``"chunk": {"seconds": S, "overlap_s": O}``. Every pass then separates inputs
-longer than S seconds in chunks of at most S seconds that share O seconds with their neighbours, crossfaded over the
-overlap (raised cosine), and streams stems to disk, so peak memory no longer grows with the song (the BS-Roformer root
-pass held ~7.4 MB per second of audio). Inputs up to S seconds are separated in one piece, as before.
+Chunking (M086): a spec (or a pass) may carry ``"chunk": {"seconds": S, "overlap_s": O}``. A pass then separates
+inputs longer than S seconds in chunks of at most S seconds that share at least O seconds with their neighbours,
+crossfaded over the overlap (raised cosine), and streams stems to disk, so peak memory no longer grows with the song
+(the BS-Roformer root pass held ~7.4 MB per second of audio). When the backend reports the model's own overlap-add
+grid (audio-separator's MDXC / Roformer models), chunks are aligned to it and overlap enough that every output sample
+outside the crossfade's guard zones sees the same model windows as in one piece: the stems equal the unchunked ones
+up to float rounding (see ``chunk_plan``). Inputs up to S seconds are separated in one piece, as before.
 
 Failure policy: a failing root pass fails the request; a failing child pass is recorded in ``failed`` and its parent
 stem is kept as is. Passes run one at a time (bounded peak memory: one model and one chunk in RAM).
@@ -62,32 +65,70 @@ def _safe(path):
 BLOCK = 1 << 20  # frames per block for the streaming passes over a whole stem
 
 
-def chunk_frames(spec, sr):
-    """(chunk, overlap) in frames from the spec's optional ``chunk`` ({"seconds", "overlap_s"}); (0, 0) = never."""
-    c = spec.get("chunk") or {}
+class ChunkPlan:
+    """How a pass splits a long input (M086), in frames: chunks of at most ``chunk`` frames that share ``overlap``
+    frames with their neighbours; starts and inner ends are multiples of ``align``; inside an overlap the first and
+    last ``guard`` frames are taken whole from the earlier / later chunk and the rest is crossfaded."""
+
+    def __init__(self, chunk=0, overlap=0, align=1, guard=0):
+        self.chunk, self.overlap, self.align, self.guard = chunk, overlap, align, guard
+
+    def ranges(self, n):
+        return plan_chunks(n, self.chunk, self.overlap, self.align)
+
+    def weights(self):
+        """Per-frame weight of the later chunk across one overlap: 0 over the first guard, a raised-cosine fade, 1
+        over the last guard."""
+        return [0.0] * self.guard + fade_in(self.overlap - 2 * self.guard) + [1.0] * self.guard
+
+
+def _up(x, a):
+    return -(-x // a) * a
+
+
+def chunk_plan(spec, p, sr, grid=None):
+    """The ChunkPlan of pass ``p``: its ``chunk`` ({"seconds", "overlap_s"}) else the spec's; none = never chunk.
+
+    ``chunk`` must be at least 3 overlaps (every chunk then has a stretch of its own between its two overlaps); on a
+    grid it is raised to that if needed.
+    ``grid`` = (step, window) frames of the model's own overlap-add (the backend's, if it knows it). Chunks are then
+    aligned to ``step`` and the overlap is widened so its crossfade lies where both chunks see every model window the
+    whole input would have (``guard = window - step`` from each end): there the chunks reproduce the unchunked output
+    and the crossfade changes nothing.
+    """
+    c = p.get("chunk") or spec.get("chunk") or {}
     secs, ov = float(c.get("seconds", 0)), float(c.get("overlap_s", 0))
     if secs <= 0:
-        return 0, 0
-    chunk, overlap = int(round(secs * sr)), int(round(ov * sr))
-    if not 0 <= overlap <= chunk // 4:
-        raise ValueError("cascade chunk: overlap_s must be at most a quarter of seconds")
-    return chunk, overlap
+        return ChunkPlan()
+    chunk, overlap, align, guard = int(round(secs * sr)), int(round(ov * sr)), 1, 0
+    if grid:
+        step, window = int(grid[0]), int(grid[1])
+        if step > 0 and window >= step:
+            align, guard = step, window - step
+            overlap = _up(max(overlap, 2 * guard + 1), step)
+            chunk = max(chunk // step * step, 3 * overlap)  # a model with a long window gets longer chunks
+    if overlap < 2 * guard + 1 or chunk < 3 * overlap:
+        raise ValueError("cascade chunk: %s s too short for an overlap of %d frames (pass %s)"
+                         % (secs, overlap, p.get("id")))
+    return ChunkPlan(chunk, overlap, align, guard)
 
 
-def plan_chunks(n, chunk, overlap):
+def plan_chunks(n, chunk, overlap, align=1):
     """Frame ranges [(start, stop)] covering 0..n for chunked separation (M086).
 
-    One range (the whole input) when ``n <= chunk`` or chunking is off (``chunk <= 0``). Otherwise k ranges of nearly
-    equal length (at most ``chunk``) where neighbours share exactly ``overlap`` frames (``overlap <= chunk / 4``).
+    One range (the whole input) when ``n <= chunk`` or chunking is off (``chunk <= 0``). Otherwise ranges of nearly
+    equal length (at most ``chunk``) where neighbours share exactly ``overlap`` frames; starts and every end but the
+    last are multiples of ``align`` (``chunk`` and ``overlap`` must be too).
     """
     if chunk <= 0 or n <= chunk:
         return [(0, n)]
     k = -(-(n - overlap) // (chunk - overlap))
-    step = -(-(n - overlap) // k)
-    out = [(i * step, min(i * step + step + overlap, n)) for i in range(k)]
-    out[-1] = (out[-1][0], n)
-    if any(b - a < 2 * overlap for a, b in out[:-1]) or out[-1][1] - out[-1][0] < overlap:
-        raise ValueError("chunk plan: chunks shorter than their overlaps (n=%d chunk=%d overlap=%d)" % (n, chunk, overlap))
+    hop = _up(-(-(n - overlap) // k), align)
+    out, s = [], 0
+    while s + chunk < n:
+        out.append((s, s + hop + overlap))
+        s += hop
+    out.append((s, n))
     return out
 
 
@@ -133,12 +174,17 @@ class _Runner:
             return self.session.run(input_wav, out_dir, progress)
         return self.backend.run_pass(self.p, input_wav, out_dir, self.device, progress)
 
+    def grid(self, sr):
+        """(step, window) frames of the model's overlap-add at ``sr``, if the backend knows it, else None."""
+        g = getattr(self.session, "grid", None)
+        return g(sr) if g else None
+
     def close(self):
         if self.session is not None:
             self.session.close()
 
 
-def _run_one(backend, p, src_wav, out_dir, device, sub, chunking=None):
+def _run_one(backend, p, src_wav, out_dir, device, sub, planner=None):
     """Runs one pass; returns ({tree_path: wav}, info).
 
     The input is separated in chunks (``plan_chunks``; one chunk for short inputs) whose overlaps are crossfaded
@@ -148,8 +194,14 @@ def _run_one(backend, p, src_wav, out_dir, device, sub, chunking=None):
     pass_dir = os.path.join(out_dir, "pass-" + p["id"])
     os.makedirs(pass_dir, exist_ok=True)
     sr, nch, n = audioops.info(src_wav)
-    chunk, overlap = chunking(sr) if chunking else (0, 0)
-    chunks = plan_chunks(n, chunk, overlap)
+    runner = _Runner(backend, p, device)
+    try:
+        plan = planner(sr, runner.grid(sr)) if planner else ChunkPlan()
+        chunks = plan.ranges(n)
+    except Exception:
+        runner.close()
+        raise
+    overlap = plan.overlap
     pk = _stream_peak(src_wav, n)
     pre = INPUT_PEAK / pk if pk > 1e-9 else 1.0
     outputs = p["outputs"]
@@ -166,9 +218,8 @@ def _run_one(backend, p, src_wav, out_dir, device, sub, chunking=None):
         acc["xt"] += audioops.dot(x, total)
         acc["tt"] += audioops.dot(total, total)
 
-    runner = _Runner(backend, p, device)
     version = used = None
-    tails, w_in = {}, fade_in(overlap) if len(chunks) > 1 else []
+    tails, w_in = {}, plan.weights() if len(chunks) > 1 else []
     try:
         for i, (s, e) in enumerate(chunks):
             last = i == len(chunks) - 1
@@ -256,7 +307,7 @@ def run_cascade(backend, spec, input_wav, out_dir, device, progress):
         try:
             if src is None:
                 raise RuntimeError("input stem %r not produced" % p["input"])
-            files, info = _run_one(backend, p, src, out_dir, device, sub, lambda sr: chunk_frames(spec, sr))
+            files, info = _run_one(backend, p, src, out_dir, device, sub, lambda sr, grid, p=p: chunk_plan(spec, p, sr, grid))
         except Exception as e:  # noqa: BLE001
             if p["input"] == "mix":
                 raise

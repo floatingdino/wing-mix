@@ -150,6 +150,9 @@ pub struct PassReport {
     /// Least-squares level correction applied to the pass outputs.
     #[serde(default)]
     pub gain: Option<f64>,
+    /// How many chunks the pass separated its input in (M086; 1 = whole input, absent from older sidecars).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chunks: Option<u32>,
     #[serde(default)]
     pub error: Option<String>,
 }

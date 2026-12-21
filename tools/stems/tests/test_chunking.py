@@ -25,6 +25,11 @@ def song(path, secs, ch=2):
     return chans
 
 
+# (step, window) frames of the fine cascade's models: BS-Roformer-SW, karaoke Roformer, MDX23C DrumSep (overlap 2)
+GRIDS = {"BS-Roformer-SW.ckpt": (204800, 409600), "bs_roformer_karaoke_frazer_becruily.ckpt": (512000, 1024000),
+         "MDX23C-DrumSep-aufr33-jarredou.ckpt": (65280, 130560)}
+
+
 class LinearBackend:
     """A "separator" that is linear and pointwise: stem a = g_k * x, b = (1 - g_k) * x, with g_k depending on the
     chunk (its call index) when ``per_chunk`` is set. Records each call's input length."""
@@ -44,6 +49,73 @@ class LinearBackend:
             out[name] = f
         progress(1.0)
         return out, "lin-1", "cpu"
+
+
+def model_windows(n, window, step, roformer):
+    """Window starts of audio-separator 0.49.1's MDXC overlap-add (see separator_backend.model_grid): Roformer from
+    0 with the last window aligned to the end; MDX23C on a grid shifted by window - step with zero padding."""
+    if roformer:
+        out = []
+        for off in range(0, n, step):
+            if off + window >= n:
+                t = max(n - window, 0)
+                if not out or out[-1] != t:
+                    out.append(t)
+                break
+            out.append(off)
+        return out
+    pad = step - (n - window) % step
+    return [k * step - (window - step) for k in range((n + pad + window - step) // step)]
+
+
+class WindowedBackend:
+    """A toy model with the overlap-add of audio-separator's MDXC/Roformer models: each window's output is a
+    nonlinear function of the whole window (x scaled by the window's RMS, so results depend on where windows fall),
+    weighted (Hamming-like for the Roformer schedule, flat for MDX23C) and normalised by the summed weights."""
+
+    def __init__(self, step, window, roformer=True):
+        self.step, self.window, self.roformer = step, window, roformer
+        self.calls = []
+        self.report_grid = True
+
+    def open_pass(self, p, device):
+        be = self
+
+        class S:
+            def grid(self, sr):
+                return (be.step, be.window) if be.report_grid else None
+
+            def run(self, input_wav, out_dir, progress):
+                return be.run_pass(p, input_wav, out_dir, device, progress)
+
+            def close(self):
+                pass
+
+        return S()
+
+    def run_pass(self, p, input_wav, pass_dir, device, progress):
+        sr, _, x = wavio.read_wav(input_wav)
+        n, C = len(x[0]), self.window
+        self.calls.append(n)
+        w = [0.54 - 0.46 * math.cos(2 * math.pi * i / (C - 1)) for i in range(C)] if self.roformer else [1.0] * C
+        acc = [[0.0] * n for _ in x]
+        cnt = [0.0] * n
+        for g in model_windows(n, C, self.step, self.roformer):
+            lo, hi = max(g, 0), min(g + C, n)
+            seg = [c[lo:hi] for c in x]
+            rms = math.sqrt(sum(v * v for c in seg for v in c) / (len(x) * C)) + 1e-3
+            for i in range(lo, hi):
+                cnt[i] += w[i - g]
+                for ci in range(len(x)):
+                    acc[ci][i] += w[i - g] * x[ci][i] * min(1.0, 0.1 / rms)
+        a = [[v / max(cnt[i], 1e-10) for i, v in enumerate(c)] for c in acc]
+        out = {}
+        for name, sig in (("a", a), ("b", [[xv - av for xv, av in zip(xc, ac)] for xc, ac in zip(x, a)])):
+            f = os.path.join(pass_dir, "in_(%s).wav" % name)
+            wavio.write_wav_f32(f, sr, sig)
+            out[name] = f
+        progress(1.0)
+        return out, "win-1", "cpu"
 
 
 def spec(chunk=None):
@@ -84,17 +156,45 @@ class PlanTest(unittest.TestCase):
         for i in range(64):
             self.assertAlmostEqual(w[i] + w[63 - i], 1.0, places=12)
 
-    def test_spec_chunk_frames(self):
-        self.assertEqual(cascade.chunk_frames({}, 44100), (0, 0))
-        self.assertEqual(cascade.chunk_frames({"chunk": {"seconds": 2, "overlap_s": 0.5}}, 1000), (2000, 500))
+    def test_aligned_plans(self):
+        for n in (5000, 7777, 20001):
+            plan = cascade.plan_chunks(n, 1600, 300, 100)
+            self.assertEqual(plan[-1][1], n)
+            for (a, b), (c, d) in zip(plan, plan[1:]):
+                self.assertEqual(b - c, 300)
+                self.assertEqual((a % 100, b % 100, c % 100), (0, 0, 0), plan)
+            self.assertTrue(all(b - a <= 1600 for a, b in plan))
+
+    def test_chunk_plan_from_spec(self):
+        p = {"id": "x"}
+        self.assertEqual(cascade.chunk_plan({}, p, 44100).ranges(10 ** 7), [(0, 10 ** 7)])
+        pl = cascade.chunk_plan({"chunk": {"seconds": 2, "overlap_s": 0.5}}, p, 1000)
+        self.assertEqual((pl.chunk, pl.overlap, pl.align, pl.guard), (2000, 500, 1, 0))
         with self.assertRaises(ValueError):
-            cascade.chunk_frames({"chunk": {"seconds": 2, "overlap_s": 0.6}}, 1000)
+            cascade.chunk_plan({"chunk": {"seconds": 2, "overlap_s": 0.7}}, p, 1000)
+        # a pass's own chunk overrides the spec's
+        pl = cascade.chunk_plan({"chunk": {"seconds": 2}}, {"id": "y", "chunk": {"seconds": 5, "overlap_s": 1}}, 1000)
+        self.assertEqual((pl.chunk, pl.overlap), (5000, 1000))
+        # on a model grid (step 300, window 600): chunk rounded down, overlap up to hold 2 guards + a fade
+        pl = cascade.chunk_plan({"chunk": {"seconds": 5, "overlap_s": 0.2}}, p, 1000, (300, 600))
+        self.assertEqual((pl.chunk, pl.overlap, pl.align, pl.guard), (4800, 900, 300, 300))
+        w = pl.weights()
+        self.assertEqual(len(w), 900)
+        self.assertEqual(w[:300] + w[600:], [0.0] * 300 + [1.0] * 300)
+        self.assertEqual(w[300:600], cascade.fade_in(300))
 
     def test_shipped_cascades_chunk_long_inputs(self):
         for name, s in cascade.load_cascades().items():
-            chunk, ov = cascade.chunk_frames(s, 44100)
-            self.assertTrue(30 * 44100 <= chunk <= 120 * 44100, name)
-            self.assertGreater(ov, 44100, name)  # covers the edge effects of a ~13 s model segment's padding
+            for p in s["passes"]:
+                pl = cascade.chunk_plan(s, p, 44100)
+                self.assertTrue(60 * 44100 <= pl.chunk <= 300 * 44100, (name, p["id"]))
+                self.assertGreater(pl.overlap, 44100, (name, p["id"]))
+                # on the real model grids (audio-separator 0.49.1 at the passes' overlap 2) at most 25 % extra work
+                grid = GRIDS.get(p["model"])
+                if grid:
+                    pl = cascade.chunk_plan(s, p, 44100, grid)
+                    self.assertLessEqual(pl.chunk, 300 * 44100)
+                    self.assertLessEqual(pl.overlap / (pl.chunk - pl.overlap), 0.25, (name, p["id"]))
 
 
 class ReassemblyTest(unittest.TestCase):
@@ -147,6 +247,26 @@ class ReassemblyTest(unittest.TestCase):
                     want = (gains[(k - 1) % 2] * (1 - w[j]) + g * w[j]) * x[0][s + j]
                     self.assertAlmostEqual(a[s + j], want, places=5)
 
+    def test_grid_aligned_chunks_reproduce_the_unchunked_model(self):
+        # loud and quiet halves, so a window's gain depends on where it falls
+        x = song(self.inp, 4.0)
+        x = [[v * (1.0 if (i // 1500) % 3 else 0.1) for i, v in enumerate(c)] for c in x]
+        wavio.write_wav_f32(self.inp, SR, x)
+        for roformer in (True, False):
+            _, whole = self.run_spec(WindowedBackend(200, 400, roformer), spec(), "w%d" % roformer)
+            be = WindowedBackend(200, 400, roformer)
+            res, chunked = self.run_spec(be, spec({"seconds": 1.0, "overlap_s": 0.05}), "c%d" % roformer)
+            self.assertGreater(len(be.calls), 2)
+            self.assertTrue(all(c <= 8000 for c in be.calls))
+            self.assert_close(chunked["a"], whole["a"], 1e-5)
+            self.assert_close(chunked["b"], whole["b"], 1e-5)
+            # the same chunks off the grid (no guard zones) do change the output
+            off = WindowedBackend(200, 400, roformer)
+            off.report_grid = False
+            _, rough = self.run_spec(off, spec({"seconds": 1.0, "overlap_s": 0.0625}), "o%d" % roformer)
+            diff = max(abs(p - q) for ca, cb in zip(rough["a"], whole["a"]) for p, q in zip(ca, cb))
+            self.assertGreater(diff, 1e-3)
+
     def test_short_input_is_untouched(self):
         song(self.inp, 0.6)
         be = LinearBackend()
@@ -169,6 +289,7 @@ class ReassemblyTest(unittest.TestCase):
     def test_mock_fine_cascade_chunked_tree_sums(self):
         song(self.inp, 1.2)
         s = dict(cascade.resolve_spec("fine"), chunk={"seconds": 0.3, "overlap_s": 0.05})
+        s["passes"] = [{k: v for k, v in p.items() if k != "chunk"} for p in s["passes"]]
         out = io.StringIO()
         req = {"id": 1, "input_wav": self.inp, "out_dir": os.path.join(self.dir, "o"), "model": "fine",
                "cascade": s, "device": "cpu"}

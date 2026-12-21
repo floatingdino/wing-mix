@@ -89,6 +89,30 @@ def fetch_weights(cascade_name):
         sep.download_model_and_data(p["model"])
 
 
+def model_grid(m, sr):
+    """(step, window) frames at ``sr`` of an audio-separator MDXC model's overlap-add, mirroring
+    `MDXCSeparator.demix` of audio-separator 0.49.1: windows of `chunk_size` frames every `chunk_size // overlap`;
+    Roformers from frame 0 with the last window aligned to the end, MDX23C on a grid padded by `chunk_size - step`
+    at the front (the same grid modulo `step`). None for other architectures (Demucs, VR) or unexpected configs."""
+    try:
+        cfg = m.model_data_cfgdict
+        dim_t = m.segment_size if m.override_model_segment_size else cfg.inference.dim_t
+        if getattr(m, "is_roformer", False):
+            hop = getattr(cfg.model, "stft_hop_length", None) or cfg.audio.hop_length
+        else:
+            hop = cfg.audio.hop_length
+        window = int(hop) * (int(dim_t) - 1)
+        step = window // int(m.overlap)
+        if getattr(m, "pitch_shift", 0) or step <= 0 or window % step:
+            return None
+        model_sr = int(getattr(m, "sample_rate", None) or sr)
+    except Exception:  # noqa: BLE001 - not an MDXC model
+        return None
+    if model_sr != sr:  # the separator resamples; the grid is then only approximately aligned
+        step, window = round(step * sr / model_sr), round(window * sr / model_sr)
+    return step, window
+
+
 class _Session:
     """One loaded model for every chunk of a pass (M086): `run` separates one file into `out_dir`."""
 
@@ -96,10 +120,18 @@ class _Session:
         self.sep = None
         self.p = p
 
-    def run(self, input_wav, out_dir, progress):
+    def _load(self, out_dir):
         if self.sep is None:
             self.sep = _separator(out_dir, self.p.get("params"))
             self.sep.load_model(model_filename=self.p["model"])
+
+    def grid(self, sr):
+        """(step, window) in frames at ``sr`` of the loaded model's overlap-add, or None (not an MDXC model)."""
+        self._load(None)
+        return model_grid(self.sep.model_instance, sr)
+
+    def run(self, input_wav, out_dir, progress):
+        self._load(out_dir)
         # as audio-separator's own file chunking does: point the separator and the loaded model at the new dir
         self.sep.output_dir = out_dir
         self.sep.model_instance.output_dir = out_dir
