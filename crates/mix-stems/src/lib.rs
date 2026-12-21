@@ -23,6 +23,8 @@ pub mod client;
 pub mod install;
 pub mod provider;
 pub mod setup;
+pub mod srchash;
+mod srchash_algo;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -34,7 +36,9 @@ pub use cache::StemCache;
 pub use client::{
     run_sidecar, timeout_for, PassModel, PassReport, Request, SepResult, SidecarCommand, StemsError,
 };
-pub use install::{default_state_dir, installed_info, installed_model, InstallInfo, Profile};
+pub use install::{
+    default_state_dir, installed_info, installed_model, is_stale, InstallInfo, Profile,
+};
 pub use provider::{
     band_frames, cascade_names, cascade_spec, default_version, fill_quality, stem_quality,
     stem_quality_frames, BandFrames, StemConfig, StemDepth, StemSeparator, CASCADES_JSON,

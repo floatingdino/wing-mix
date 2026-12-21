@@ -603,6 +603,17 @@ let daemonExists = FileManager.default.isExecutableFile(atPath: daemonBinary.pat
         #expect(SetupLogic.roleChoices.contains("keys_synth") && SetupLogic.roleChoices.contains("backing_vocal"))
     }
 
+    @Test func `stale sidecar advice appears only for an installed stale sidecar`() throws {
+        let json = #"{"installed":true,"profile":"fine","fine":true,"model":"fine","stale":true,"update":"tools/stems/install.sh --profile fine --approved"}"#
+        let stale = try JSONDecoder().decode(StemsInfo.self, from: Data(json.utf8))
+        #expect(SetupLogic.staleAdvice(stale)?.command == "tools/stems/install.sh --profile fine --approved")
+        #expect(SetupLogic.staleAdvice(stale)?.text.contains("older") == true)
+        let fresh = StemsInfo(installed: true, profile: "fine", fine: true, model: "fine", install: nil, hint: nil, mock: nil)
+        #expect(SetupLogic.staleAdvice(fresh) == nil && SetupLogic.staleAdvice(nil) == nil)
+        let none = StemsInfo(installed: false, profile: nil, fine: false, model: nil, install: nil, hint: nil, mock: nil, stale: true)
+        #expect(SetupLogic.staleAdvice(none) == nil)
+    }
+
     @Test func `separate finely explains the install unless the fine profile is there`() throws {
         let cmd = "tools/stems/install.sh --profile fine --approved"
         #expect(SetupLogic.separateAdvice(try state().stems) == .run)

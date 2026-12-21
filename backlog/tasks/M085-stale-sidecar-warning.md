@@ -2,10 +2,10 @@
 id: M085
 title: Warn when the installed stem sidecar is older than the repo's
 stage: S4
-status: todo
-owner: -
+status: review
+owner: task-agent
 depends: []
-branch: -
+branch: task/M085
 model: sonnet
 ---
 
@@ -21,3 +21,16 @@ compares it with the hash compiled into the binary (build.rs over tools/stems/wi
 
 ## Log
 - 2026-12-21 coordinator: created from M084.
+- 2026-12-22 task agent: done. Hash = FNV-1a 64 over `relpath NUL bytes NUL` per `*.py`/`cascades.json` under
+  tools/stems/wingmix_stems (sorted, __pycache__ skipped), 16 hex digits. Python: `tools/stems/srchash.py` (install.sh
+  records it as `sources_hash` in installed.json). Rust: `crates/mix-stems/src/srchash_algo.rs` (shared with new
+  `crates/mix-stems/build.rs` via #[path]; compiled in as `mix_stems::srchash::BUILT_SOURCES_HASH`, "unknown" if the
+  sources are absent = never stale). `InstallInfo.sources_hash` + `is_stale()`. `setup::stems_info` gains `stale` and
+  `update` (the refresh command for the installed profile/model/cascade) and a hint; CLI prints the hint on reference
+  load; GUI Setup tab shows `InstallHelp` (StemsInfo.stale/update, `SetupLogic.staleAdvice`). docs/control-protocol.md updated.
+  Files: tools/stems/{install.sh,srchash.py}, crates/mix-stems/{build.rs,src/{install,lib,srchash,srchash_algo}.rs},
+  apps/wing-mixd/src/setup.rs, apps/wing-mix-cli/src/setup_cmd.rs, apps/WingMix/Sources/{WingMixCore/Setup.swift,WingMix/SetupView.swift},
+  apps/WingMix/Tests/.../WingMixCoreTests.swift, docs/control-protocol.md.
+  Test: `cargo test -p mix-stems --lib` (hash incl. Python agreement), `cargo test -p wing-mixd stems_info`,
+  `cd apps/WingMix && swift test --filter WingMixCoreTests`. install.sh itself was not run (would download); only `bash -n`.
+  Note: the installed sidecar on this machine has no hash, so it reports stale until install.sh is re-run.

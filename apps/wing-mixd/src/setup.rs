@@ -43,6 +43,32 @@ pub const DISMISSED_FILE: &str = "setup-dismissed.json";
 /// The install command the GUI/CLI point at for the fine profile.
 pub const FINE_INSTALL: &str = "tools/stems/install.sh --profile fine --approved";
 
+/// The command that refreshes the installed sidecar code (M085); weights already present are not downloaded again.
+pub fn update_command(profile: Profile, model: &str) -> String {
+    match (profile, model) {
+        (Profile::Fine, "fine") | (Profile::Coarse, "htdemucs") => {
+            format!(
+                "tools/stems/install.sh --profile {} --approved",
+                profile_name(profile)
+            )
+        }
+        (Profile::Fine, m) => {
+            format!("tools/stems/install.sh --profile fine --cascade {m} --approved")
+        }
+        (Profile::Coarse, m) => {
+            format!("tools/stems/install.sh --profile coarse --model {m} --approved")
+        }
+    }
+}
+
+fn profile_name(p: Profile) -> &'static str {
+    if p == Profile::Fine {
+        "fine"
+    } else {
+        "coarse"
+    }
+}
+
 /// Test hook: when set to the `tools/stems` directory, stems run through the stdlib mock sidecar
 /// (`WINGMIX_STEMS_BACKEND=mock`, the fine cascade, no weights) instead of the installed uv sidecar.
 pub const MOCK_ENV: &str = "WINGMIX_STEMS_MOCK_DIR";
@@ -74,26 +100,41 @@ pub fn stems_info(state_dir: &Path) -> Value {
     if std::env::var_os(MOCK_ENV).is_some() {
         let fine = std::env::var(MOCK_PROFILE_ENV).map_or(true, |v| v != "coarse");
         return json!({"installed": true, "profile": if fine { "fine" } else { "coarse" }, "fine": fine,
-            "model": "mock", "mock": true, "install": FINE_INSTALL});
+            "model": "mock", "mock": true, "stale": false, "install": FINE_INSTALL});
     }
     match installed_info(state_dir) {
         Some(i) => {
             let fine = i.profile == Profile::Fine;
+            let stale = i.is_stale();
+            let update = update_command(i.profile, &i.model);
+            let mut hint = (!fine).then(|| {
+                "Only the coarse 4-stem profile is installed: drums are not split into kick/snare/toms/cymbals, \
+                 vocals not into lead/backing. Install the fine profile (about 1.3 GB, see docs/research/stems-fine.md)."
+                    .to_string()
+            });
+            if stale {
+                let s = format!(
+                    "The installed stem sidecar is older than this build, so separation may run old, slower code. \
+                     Refresh it with `{update}` (no downloads are needed when the weights are present)."
+                );
+                hint = Some(hint.map_or(s.clone(), |h| format!("{s} {h}")));
+            }
             json!({
                 "installed": true,
                 "profile": if fine { "fine" } else { "coarse" },
                 "fine": fine,
                 "model": i.model,
                 "install": FINE_INSTALL,
-                "hint": (!fine).then_some(
-                    "Only the coarse 4-stem profile is installed: drums are not split into kick/snare/toms/cymbals, \
-                     vocals not into lead/backing. Install the fine profile (about 1.3 GB, see docs/research/stems-fine.md)."),
+                "stale": stale,
+                "update": stale.then_some(update),
+                "hint": hint,
             })
         }
         None => json!({
             "installed": false,
             "profile": null,
             "fine": false,
+            "stale": false,
             "install": FINE_INSTALL,
             "hint": "No stem separation is installed, so a reference cannot be split into instruments. Install the fine \
                      profile with `tools/stems/install.sh --profile fine --approved` (downloads about 1.3 GB of weights, \
@@ -1269,6 +1310,49 @@ mod tests {
         )
         .unwrap();
         assert_eq!(stems_info(&d)["fine"], true);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn stems_info_flags_a_stale_sidecar() {
+        let d = std::env::temp_dir().join(format!("mixd-setup-stale-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("stems")).unwrap();
+        let m = d.join("stems/installed.json");
+        assert_eq!(stems_info(&d)["stale"], false, "not installed");
+        // Marker without a hash (installed before M085), with a different hash, and with the built one.
+        std::fs::write(&m, r#"{"profile":"fine","model":"fine","cascade":"fine"}"#).unwrap();
+        let s = stems_info(&d);
+        assert_eq!(s["stale"], true);
+        assert!(s["hint"]
+            .as_str()
+            .unwrap()
+            .contains("tools/stems/install.sh --profile fine --approved"));
+        std::fs::write(
+            &m,
+            r#"{"model":"htdemucs","sources_hash":"deadbeefdeadbeef"}"#,
+        )
+        .unwrap();
+        let s = stems_info(&d);
+        assert_eq!(s["stale"], true);
+        assert!(s["hint"]
+            .as_str()
+            .unwrap()
+            .contains("--profile coarse --approved"));
+        let built = mix_stems::srchash::BUILT_SOURCES_HASH;
+        std::fs::write(
+            &m,
+            format!(
+                r#"{{"profile":"fine","model":"fine","cascade":"fine","sources_hash":"{built}"}}"#
+            ),
+        )
+        .unwrap();
+        let s = stems_info(&d);
+        assert_eq!(s["stale"], false);
+        assert!(s["hint"].is_null());
+        assert_eq!(
+            update_command(Profile::Fine, "fine-demucs"),
+            "tools/stems/install.sh --profile fine --cascade fine-demucs --approved"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 }

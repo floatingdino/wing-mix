@@ -333,6 +333,15 @@ delay) with the reference's numbers next to yours.
   `stems.hint` point at `tools/stems/install.sh --profile fine --approved` (docs/research/stems-fine.md). Test
   hook: `WINGMIX_STEMS_MOCK_DIR=<repo>/tools/stems` (+ `WINGMIX_STEMS_MOCK_PROFILE=coarse`) runs the stdlib mock
   sidecar instead of the uv sidecar.
+- **Stale sidecar (M085).** `stems` (in `setup_get` and `status.setup`) is `{installed, profile, fine, model, install,
+  hint, stale, update?}`. install.sh records `sources_hash` in `<state>/stems/installed.json`: FNV-1a 64 over the
+  `wingmix_stems` package sources (`*.py` + `cascades.json`, `__pycache__` skipped, sorted by relative path, each as
+  `path NUL bytes NUL`; `tools/stems/srchash.py`, mirrored by `crates/mix-stems/src/srchash_algo.rs`). The daemon
+  compares it with the hash compiled in by `crates/mix-stems/build.rs`. `stale: true` when the installed sidecar has
+  a different hash or none (installed before M085); `update` is then the `tools/stems/install.sh --profile <installed
+  profile> --approved` command (plus `--cascade`/`--model` when not the default) and `hint` says to run it (no downloads
+  when the weights are present). Not installed (or the mock sidecar): `stale: false`. The CLI prints the hint when it
+  loads a reference with a stale sidecar; the GUI shows it with a Copy button in the Setup tab.
 - **CLI.** `wing-mix-cli setup-report <reference> --multitrack <dir|file.wav> [--scene <snap>] [--format md|json]`
   (see [CLI](#cli)) runs the same pipeline offline on a multitrack recording (`CaptureTap::Input`, pre-processing).
 - **Show (M081).** One song says little about gain staging, drum damping or drive: a quiet verse trims up, a
