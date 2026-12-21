@@ -533,10 +533,19 @@ fn tone(
     let mut proposed_cut: Option<Band> = None;
     if let Some(fc) = fc {
         let excess = low_share_db(&y, fc) - low_share_db(&r.ltas_db, fc);
-        // well below the reference's corner (the corner is where its content starts, not where its filter sat):
-        // enough to clear rumble/proximity, never into the body
-        let rec = (fc * 0.6).clamp(20.0, 250.0);
         let cur = set.lowcut;
+        let slope = cur.map_or(24, |l| l.slope.min(255) as u8);
+        let range = low_cut_range(c.source.as_deref().unwrap_or(&c.name));
+        let rec = if excess > 0.0 {
+            // M078: from where your excess over the reference starts and how steeply it rises (a 24 dB excess
+            // below 31 Hz on a kick is a cut at ~33 Hz, not at 0.6 × the corner = 20 Hz)
+            low_cut_corner(&r.ltas_db, &y, fc, slope)
+        } else {
+            // thinner than the reference: well below its corner (where its content starts, not where its
+            // filter sat)
+            fc * 0.6
+        }
+        .clamp(range.0, range.1);
         let ev = vec![
             Evidence::num(
                 "low corner",
@@ -553,10 +562,7 @@ fn tone(
         ];
         let lim = th::LOW_EXCESS_DB * s;
         let item = if excess > lim && cur.is_none_or(|l| !l.on || l.freq_hz < rec as f64 * 0.85) {
-            proposed_cut = Some(Band::LowCut {
-                freq: rec,
-                slope: cur.map_or(24, |l| l.slope.min(255) as u8),
-            });
+            proposed_cut = Some(Band::LowCut { freq: rec, slope });
             let mut changes: Vec<ParamChange> = Vec::new();
             changes.extend(ctx.value(&c.strip, "filter/lowcut.freq", Value::Float(rec as f64)));
             changes.extend(ctx.value(&c.strip, "filter/lowcut.on", Value::Bool(true)));
@@ -609,7 +615,8 @@ fn tone(
                 strip: c.strip.clone(),
                 title,
                 detail: "compares the energy below the reference stem's low corner (where its band power comes \
-                         within 15 dB of its maximum) relative to the body"
+                         within 15 dB of its maximum) relative to the body; the cut sits where your excess over \
+                         the reference starts, within the instrument's range"
                     .into(),
                 evidence: ev,
                 confidence: cf,
@@ -649,18 +656,31 @@ fn tone(
     }
     let off = raw.iter().zip(&w).map(|(d, w)| d * w).sum::<f32>() / wsum;
     let diff: Vec<f32> = raw.iter().map(|d| d - off).collect();
+    // M078: how far apart the spectra are and how much the stem is trusted set how much EQ the fit may use: on raw
+    // vocal mics against produced vocals the plain fit paired −12 dB shelves with +6 dB bells and cut −12 dB at
+    // 3-4 kHz on every voice
+    let spread = eqfit::spread_db(&diff, &w);
+    let trust = cf * (th::EQ_TRUST_RMS_DB / spread.max(1e-3)).clamp(0.25, 1.0);
     let opts = EqFitOptions {
         fs: FS,
         max_peaks: 3,
         allow_low_cut: false,
         allow_shelves: true,
         min_gain_db: 1.5 * s,
-        max_gain_db: 12.0,
+        max_gain_db: eq_max_cut_db(trust),
         // cut before boost, inside the fit (M076): the other bands must not lean on a boost that gets capped
         max_boost_db: Some(MAX_BOOST_DB),
         q_min: 0.5,
-        q_max: 4.0,
+        q_max: 3.0,
         target_rms_db: 0.75 * s,
+        max_bands: eq_max_bands(trust),
+        low_shelf_max_hz: 500.0,
+        high_shelf_min_hz: 1500.0,
+        opposition_weight: 1.0,
+        overshoot_weight: 1.0,
+        gain_weight: 0.02,
+        boost_weight: 2.0,
+        smooth_oct: 1.0 / 3.0,
     };
     let fit = eqfit::fit(&freqs, &diff, Some(&w), &opts);
     if fit.initial_rms_db < th::EQ_RMS_DB * s {
@@ -735,9 +755,9 @@ fn tone(
             strip: c.strip.clone(),
             title,
             detail: format!(
-                "1/6-octave long-term spectra (level-matched) differ by {:.1} dB RMS; fitted as up to 3 bands (fit \
+                "1/6-octave long-term spectra (level-matched) differ by {:.1} dB RMS; fitted as up to {} bands (fit \
                  leaves {:.1} dB)",
-                fit.initial_rms_db, fit.rms_error_db
+                fit.initial_rms_db, opts.max_bands, fit.rms_error_db
             ),
             evidence: vec![Evidence::num(
                 "spectrum difference at band",
@@ -750,6 +770,82 @@ fn tone(
             section: None,
         });
     }
+}
+
+/// Most EQ bands for a match trusted `trust` (stem/channel confidence × comparability, 0..1): 1 to 3.
+pub(crate) fn eq_max_bands(trust: f32) -> usize {
+    (1.0 + 2.0 * trust.clamp(0.0, 1.0)).round() as usize
+}
+
+/// Deepest EQ cut (dB) for a match trusted `trust`: 6 dB (barely trusted) to 12 dB.
+pub(crate) fn eq_max_cut_db(trust: f32) -> f32 {
+    6.0 + 6.0 * trust.clamp(0.0, 1.0)
+}
+
+/// Instrument-sane low-cut range (Hz) for a role (or strip name).
+pub(crate) fn low_cut_range(role: &str) -> (f32, f32) {
+    let r = role.to_ascii_lowercase();
+    if r.contains("kick") {
+        (30.0, 60.0)
+    } else if r.contains("bass") {
+        (25.0, 50.0)
+    } else if r.contains("vocal") || r.contains("vox") {
+        (80.0, 200.0)
+    } else if r.contains("tom") {
+        (40.0, 100.0)
+    } else if r.contains("snare") {
+        (50.0, 120.0)
+    } else {
+        (20.0, 250.0)
+    }
+}
+
+/// Low-cut corner (Hz) from the shape of your low-end excess over the reference (`ref_ltas`, `yours`; LTAS dB),
+/// `fc` the reference's low corner: your spectrum is level-matched to the reference over its body (from `fc`
+/// up, where it is within 15 dB of its peak band power), and the corner is the highest one (1/12-octave grid,
+/// 15 Hz .. 2 × `fc`) whose `slope` dB/oct high-pass takes off at most your excess − 3 dB (and 1 dB where there is
+/// none) from half an octave below it up: it clears the excess up to where it starts and leaves the body alone
+/// (a corner at the reference's content edge would cut into a live source's body). With no usable body:
+/// `fc` × 0.6.
+pub(crate) fn low_cut_corner(ref_ltas: &[f32], yours: &[f32], fc: f32, slope: u8) -> f32 {
+    let c = ltas_centres();
+    let bp_r = band_power(ref_ltas, &c);
+    let bp_y = band_power(yours, &c);
+    let mr = bp_r
+        .iter()
+        .zip(&c)
+        .filter(|(_, f)| (30.0..=16_000.0).contains(*f))
+        .map(|(v, _)| *v)
+        .fold(f32::MIN, f32::max);
+    let body: Vec<f32> = (0..c.len())
+        .filter(|&i| c[i] >= fc && c[i] <= 16_000.0 && bp_r[i] >= mr - 15.0)
+        .map(|i| bp_y[i] - bp_r[i])
+        .collect();
+    if body.is_empty() {
+        return fc * 0.6;
+    }
+    let off = mix_setup::util::median(&body);
+    // your excess (dB) per band up to two octaves above the corner
+    let ex: Vec<(f32, f32)> = (0..c.len())
+        .filter(|&i| c[i] >= 20.0 && c[i] <= fc * 4.0)
+        .map(|i| (c[i], (bp_y[i] - bp_r[i] - off).max(0.0)))
+        .collect();
+    let mut best = None;
+    let mut f = 15.0f32;
+    while f <= fc * 2.0 {
+        let cut = Band::LowCut { freq: f, slope };
+        // checked from half an octave under the corner up: further down the cut may take off more than the
+        // excess (both have rumble there; it is below the instrument)
+        if ex
+            .iter()
+            .filter(|(x, _)| *x >= f * std::f32::consts::FRAC_1_SQRT_2)
+            .all(|&(x, e)| -cut.mag_db(FS, x) <= (e - 3.0).max(1.0))
+        {
+            best = Some(f);
+        }
+        f *= 2f32.powf(1.0 / 12.0);
+    }
+    best.unwrap_or(fc * 0.6)
 }
 
 fn band_freq(b: &Band) -> f32 {

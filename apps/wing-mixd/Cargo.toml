@@ -40,3 +40,4 @@ mix-capture = { path = "../../crates/mix-capture" }
 serde_json = { workspace = true }
 mix-testsim = { path = "../../crates/mix-testsim" }
 mix-fixtures = { path = "../../crates/mix-fixtures" }
+mix-setup = { path = "../../crates/mix-setup" }

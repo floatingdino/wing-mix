@@ -48,6 +48,28 @@ fn bench(c: &mut Criterion) {
     c.bench_function("eq_fit_4_bands", |b| {
         b.iter(|| eqfit::fit(black_box(&f), &t, None, &eqfit::EqFitOptions::default()))
     });
+    // M078: the regularised fit the setup report uses (smoothing, band budget, opposition / overshoot / gain
+    // penalties)
+    let reg = eqfit::EqFitOptions {
+        max_peaks: 3,
+        max_gain_db: 12.0,
+        max_boost_db: Some(6.0),
+        q_min: 0.5,
+        q_max: 3.0,
+        target_rms_db: 0.75,
+        max_bands: 3,
+        low_shelf_max_hz: 500.0,
+        high_shelf_min_hz: 1500.0,
+        opposition_weight: 1.0,
+        overshoot_weight: 1.0,
+        gain_weight: 0.02,
+        boost_weight: 2.0,
+        smooth_oct: 1.0 / 3.0,
+        ..eqfit::EqFitOptions::default()
+    };
+    c.bench_function("eq_fit_regularised", |b| {
+        b.iter(|| eqfit::fit(black_box(&f), &t, None, &reg))
+    });
     c.bench_function("ltas_10s", |b| {
         b.iter(|| tone::ltas_db(black_box(&kick), FS))
     });
