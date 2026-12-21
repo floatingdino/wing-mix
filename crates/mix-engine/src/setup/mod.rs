@@ -43,6 +43,7 @@
 
 mod channel;
 mod fx;
+pub mod show;
 #[cfg(test)]
 mod tests;
 
@@ -54,6 +55,10 @@ use mix_core::{StemKind, StemTargets};
 use mix_knowledge::KnowledgeBase;
 use mix_setup::Instrument;
 use serde::{Deserialize, Serialize};
+
+pub use show::{
+    show_report, AspectSpread, ShowInput, ShowReport, ShowSong, SongReport, SongValue, Verdict,
+};
 
 use crate::plan::candidates::{Candidate, PHASES};
 use crate::plan::{

@@ -107,6 +107,19 @@ fn nsdf_pitch_with(
     Some((fs / fp, v))
 }
 
+/// The class of a drive score (< 0.2 clean, < 0.4 edge of breakup, < 0.65 crunch, else high gain).
+pub fn class_of(score: f32) -> DriveClass {
+    if score < 0.2 {
+        DriveClass::Clean
+    } else if score < 0.4 {
+        DriveClass::EdgeOfBreakup
+    } else if score < 0.65 {
+        DriveClass::Crunch
+    } else {
+        DriveClass::HighGain
+    }
+}
+
 fn sub(v: f32, zero: f32, one: f32) -> f32 {
     ((v - zero) / (one - zero)).clamp(0.0, 1.0)
 }
@@ -238,15 +251,7 @@ pub fn analyse(x: &[f32], fs: f32, bleed_factor: f32) -> DriveReport {
     parts.push((0.15, sub(flatness, -85.0, -45.0)));
     let wsum: f32 = parts.iter().map(|p| p.0).sum();
     let score = parts.iter().map(|p| p.0 * p.1).sum::<f32>() / wsum.max(1e-6);
-    let class = if score < 0.2 {
-        DriveClass::Clean
-    } else if score < 0.4 {
-        DriveClass::EdgeOfBreakup
-    } else if score < 0.65 {
-        DriveClass::Crunch
-    } else {
-        DriveClass::HighGain
-    };
+    let class = class_of(score);
     // Confidence: pitched material and distance from the class boundaries.
     let margin = [0.2f32, 0.4, 0.65]
         .iter()

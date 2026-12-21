@@ -169,15 +169,32 @@ fn level_offset_db(c: &ChannelCapture, set: &StripSettings) -> f32 {
 /// An input capture peaking below this is a source that did not play (only bleed: M076, the drum mics through a
 /// song without drums peaked at -43..-56 dBFS against -10..-20 when played), or one so far down that its gain
 /// needs checking by hand. Its spectrum, tuning and dynamics are the bleed's: nothing is compared.
-const IDLE_PEAK_DBFS: f32 = -40.0;
+pub(super) const IDLE_PEAK_DBFS: f32 = -40.0;
 /// Trim up only as far as input peaks at this level (headroom for louder passages than the capture).
 const TRIM_UP_PEAK_DBFS: f32 = -12.0;
 
-fn idle(c: &ChannelCapture) -> bool {
+pub(super) fn idle(c: &ChannelCapture) -> bool {
     c.tap == CaptureTap::Input && c.summary.gain.peak_dbfs < IDLE_PEAK_DBFS
 }
 
-fn trim(ctx: &Ctx<'_>, c: &ChannelCapture, set: &StripSettings, adv: &mut ChannelAdvice) {
+/// The input trim advised for a gain measurement: up only as far as peaks at [`TRIM_UP_PEAK_DBFS`], down to the
+/// peak target.
+pub(super) fn trim_rec(g: &mix_core::setup::GainSummary) -> f32 {
+    if g.recommended_trim_db > 0.0 {
+        g.recommended_trim_db
+            .min(TRIM_UP_PEAK_DBFS - g.true_peak_dbtp)
+            .max(0.0)
+    } else {
+        g.recommended_trim_db
+    }
+}
+
+pub(super) fn trim(
+    ctx: &Ctx<'_>,
+    c: &ChannelCapture,
+    set: &StripSettings,
+    adv: &mut ChannelAdvice,
+) {
     let g = &c.summary.gain;
     let s = ctx.s();
     match c.tap {
@@ -185,13 +202,7 @@ fn trim(ctx: &Ctx<'_>, c: &ChannelCapture, set: &StripSettings, adv: &mut Channe
             // up only as far as peaks at -12 dBFS: one capture (a song, a verse) is rarely the loudest moment of
             // the show (M076: a vocal peaking at -28 dBFS in a quiet song peaked at -18 in a loud one, so "trim up
             // to -6 dBFS peaks" from the quiet song would clip in the loud one); down to the -6 dBFS target
-            let rec = if g.recommended_trim_db > 0.0 {
-                g.recommended_trim_db
-                    .min(TRIM_UP_PEAK_DBFS - g.true_peak_dbtp)
-                    .max(0.0)
-            } else {
-                g.recommended_trim_db
-            };
+            let rec = trim_rec(g);
             if !idle(c) && (rec.abs() <= th::TRIM_DB * s || !rec.is_finite()) {
                 return;
             }
@@ -292,7 +303,13 @@ fn trim(ctx: &Ctx<'_>, c: &ChannelCapture, set: &StripSettings, adv: &mut Channe
 
 // ---------------------------------------------------------------------------------------------- drums
 
-fn drum(ctx: &Ctx<'_>, c: &ChannelCapture, stem: &StemSetup, factor: f32, adv: &mut ChannelAdvice) {
+pub(super) fn drum(
+    ctx: &Ctx<'_>,
+    c: &ChannelCapture,
+    stem: &StemSetup,
+    factor: f32,
+    adv: &mut ChannelAdvice,
+) {
     let (Some(r), Some(y)) = (&stem.summary.drum, &c.summary.drum) else {
         return;
     };
@@ -1358,7 +1375,13 @@ fn class_rank(c: &str) -> i32 {
     }
 }
 
-fn drive(c: &ChannelCapture, role: &str, stem: &StemSetup, factor: f32, adv: &mut ChannelAdvice) {
+pub(super) fn drive(
+    c: &ChannelCapture,
+    role: &str,
+    stem: &StemSetup,
+    factor: f32,
+    adv: &mut ChannelAdvice,
+) {
     let (Some(r), Some(y)) = (&stem.summary.drive, &c.summary.drive) else {
         return;
     };
