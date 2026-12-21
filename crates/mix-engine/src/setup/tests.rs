@@ -2699,3 +2699,105 @@ fn show_tom_tuning_from_each_songs_matched_cluster() {
     assert!((p - 71.0).abs() < 1.5, "{p}");
     assert!(it.detail.contains("matched"), "{}", it.detail);
 }
+
+/// M083 (Show / Holy: vocal low cuts pinned at the 200 Hz cap, snare at 120 Hz): the separated reference vocal has
+/// nothing below 250-315 Hz, so the cut asked for the instrument's cap whatever the channel held. For a separated
+/// reference the cut stays within a margin above the channel's own low corner; other roles are unchanged.
+#[test]
+fn low_cut_never_above_the_channels_own_low_corner() {
+    use super::channel::{low_band_trust, low_corner, LOW_CUT_MARGIN};
+    let hp = |fc: f32| Band::LowCut {
+        freq: fc,
+        slope: 24,
+    };
+    // a vocal channel whose content starts around 100 Hz, a
+    // reference with nothing under 315 Hz
+    let low: Vec<f32> = synth::riff(&[110.0, 123.5, 146.8, 130.8], FS, 6.0, 0.5, 1.5, 4)
+        .into_iter()
+        .map(|v| v * 0.3)
+        .collect();
+    let yours = capture(&[&low], FS, "lead_vocal", Some(120.0));
+    let own = low_corner(&yours.tone.ltas_db).expect("own corner");
+    let mut refv = melodic("lead_vocal", 0.3);
+    add_curve(&mut refv, &[hp(315.0)]);
+    let cut_of = |role: &str, stem_kind: StemKind| {
+        let t = targets(vec![(stem_kind, stem(refv.clone()))]);
+        let r = run(
+            &console(&Knobs::default()),
+            Some(&t),
+            &[chan(VOX, "Vox", role, CaptureTap::Processed, yours.clone())],
+            &SetupConfig::default(),
+        );
+        items_of(&r, AdviceKind::LowCut)
+            .first()
+            .map(|i| (f64_of(change(i, "lowcut.freq")), i.confidence))
+    };
+    let (f, c_voc) = cut_of("lead_vocal", StemKind::LeadVocal).expect("a vocal low cut");
+    assert!(
+        f <= (own * LOW_CUT_MARGIN) as f64 + 1.0,
+        "cut {f} Hz, own corner {own} Hz"
+    );
+    assert!(f < 200.0, "{f}");
+    // a role whose reference low end is trusted keeps the old answer, up to the range cap
+    assert_eq!(low_band_trust("electric_guitar"), 1.0);
+    assert!(low_band_trust("lead_vocal") < 1.0 && low_band_trust("snare_top") < 1.0);
+    let (g, c_gtr) = cut_of("electric_guitar", StemKind::Guitar).expect("a guitar low cut");
+    assert!(g > f, "guitar {g} Hz vs vocal {f} Hz");
+    assert!(c_voc < c_gtr, "{c_voc} vs {c_gtr}");
+}
+
+/// M083: a keys channel whose rest-of-the-band reference stem is unreliable (FOH I Know: 0.17) is compared with
+/// the piano stem instead; with both fine, the other/rest stem stays; with neither there is no comparison.
+#[test]
+fn keys_fall_back_to_the_piano_stem() {
+    let cfg = SetupConfig::default();
+    let mut t = targets(vec![
+        (StemKind::OtherRest, stem(melodic("keys_synth", 0.3))),
+        (StemKind::Piano, stem(melodic("piano", 0.3))),
+    ]);
+    let mut notes = Vec::new();
+    let (m, _, _) = match_stem("keys_synth", &t, &cfg, &mut notes).expect("rest");
+    assert_eq!(m.stem, StemKind::OtherRest);
+    assert!(notes.is_empty());
+    t.quality.get_mut(&StemKind::OtherRest).unwrap().confidence = 0.17;
+    let (m, _, _) = match_stem("keys_synth", &t, &cfg, &mut notes).expect("piano");
+    assert_eq!(m.stem, StemKind::Piano);
+    assert!(m.factor < 1.0);
+    assert!(notes.iter().any(|n| n.contains("piano stem")), "{notes:?}");
+    t.quality.get_mut(&StemKind::Piano).unwrap().confidence = 0.1;
+    let mut notes = Vec::new();
+    assert!(match_stem("keys_synth", &t, &cfg, &mut notes).is_none());
+    // no other/rest stem at all
+    let t2 = targets(vec![(StemKind::Piano, stem(melodic("piano", 0.3)))]);
+    let (m, _, _) = match_stem("keys", &t2, &cfg, &mut Vec::new()).expect("piano");
+    assert_eq!(m.stem, StemKind::Piano);
+    // a guitar is not given the piano stem
+    assert!(match_stem("electric_guitar", &t2, &cfg, &mut Vec::new()).is_none());
+}
+
+/// M083 (Holy Forever, real kit): the floor tom went to a 10-hit 61 Hz cluster rather than the 111-hit 76 Hz one.
+/// The clusters' hit shares weigh the assignment.
+#[test]
+fn floor_tom_takes_the_dominant_cluster() {
+    // the kit's floor tom reads 66 Hz: nearer 61 Hz (1.3 st) than 76 Hz (2.4 st)
+    let t = targets(vec![(
+        StemKind::Toms,
+        toms_stem(
+            80.0,
+            &[
+                (61.0, 10, 0.6),
+                (76.0, 111, 0.9),
+                (104.0, 40, 0.8),
+                (140.0, 30, 0.8),
+            ],
+        ),
+    )]);
+    let kit = [
+        tom_chan(6, "Tom 1", "tom_rack", 140.0),
+        tom_chan(7, "Tom 2", "tom_rack", 104.0),
+        tom_chan(8, "Tom 3", "tom_floor", 66.0),
+    ];
+    let r = run(&c_default(), Some(&t), &kit, &SetupConfig::default());
+    let p = ref_pitch(&r, "input.8").expect("floor tom compared");
+    assert!((p - 76.0).abs() < 0.5, "{p}: {r:#?}");
+}

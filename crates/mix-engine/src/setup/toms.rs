@@ -3,7 +3,7 @@
 
 use mix_core::setup::{DrumSummary, TomSummary};
 use mix_core::{StemKind, StemTargets};
-use mix_setup::drums::match_toms;
+use mix_setup::drums::match_toms_weighted;
 use mix_setup::Instrument;
 
 use super::{ChannelCapture, Ctx};
@@ -76,7 +76,8 @@ pub(super) fn reference(
     };
     let yours: Vec<f32> = peers.iter().map(|p| p.1).collect();
     let reference: Vec<f32> = clusters.iter().map(|k| k.fundamental_hz).collect();
-    match match_toms(&yours, &reference)[me] {
+    let hits: Vec<usize> = clusters.iter().map(|k| k.n_hits).collect();
+    match match_toms_weighted(&yours, &reference, &hits)[me] {
         Some(k) => TomRef::Cluster {
             tom: clusters[k].clone(),
             rank: k + 1,

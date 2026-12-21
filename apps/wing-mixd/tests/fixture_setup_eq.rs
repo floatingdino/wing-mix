@@ -153,12 +153,76 @@ fn vocal_eq_and_kick_low_cut_on_the_real_fixtures() {
             let role = c.source.as_deref().unwrap_or("");
             let vocal = role.contains("vocal");
             let kick = role == "kick";
+            if role.starts_with("tom") {
+                // M083: each tom's matched reference cluster (tuning item evidence)
+                for i in rep
+                    .items()
+                    .filter(|i| i.strip == c.strip && i.id.ends_with("drum.tuning"))
+                {
+                    let e = i.evidence.iter().find(|e| e.what == "fundamental");
+                    eprintln!(
+                        "   TOM {} fundamental ref {:?} yours {:?}: {}",
+                        c.name,
+                        e.and_then(|e| e.reference),
+                        e.and_then(|e| e.yours),
+                        i.detail
+                    );
+                }
+                if !rep
+                    .items()
+                    .any(|i| i.strip == c.strip && i.id.ends_with("drum.tuning"))
+                {
+                    eprintln!("   TOM {} no tuning item", c.name);
+                }
+            }
+            let keys = role.starts_with("keys") || role == "piano";
+            if keys {
+                // M083: a keys channel is compared with a stem (OtherRest, else Piano) on every run
+                let adv = rep.channels.iter().find(|a| a.strip == c.strip);
+                let compared = adv.is_some_and(|a| a.stem.is_some());
+                eprintln!(
+                    "   KEYS notes {:?} stem {:?}",
+                    adv.map(|a| &a.notes),
+                    adv.and_then(|a| a.stem.as_ref())
+                );
+                if !compared {
+                    failures.push(format!("{tag} {}: keys channel not compared", c.name));
+                }
+                eprintln!(
+                    "   KEYS {} compared={compared} items={}",
+                    c.name,
+                    rep.items().filter(|i| i.strip == c.strip).count()
+                );
+            }
             if !vocal && !kick && role != "snare_top" {
                 continue;
             }
             for i in rep.items().filter(|i| i.strip == c.strip) {
                 if matches!(i.kind, AdviceKind::Eq | AdviceKind::LowCut) {
                     eprintln!("   {} ({:.2})", i.title, i.confidence);
+                }
+                if i.kind == AdviceKind::LowCut {
+                    // M083: a vocal / snare cut at its range cap needs content of the channel's own up there
+                    let cap = if vocal { 200.0 } else { 120.0 };
+                    let own = i
+                        .evidence
+                        .iter()
+                        .find(|e| e.what == "low corner")
+                        .and_then(|e| e.yours);
+                    if let (Some(f), Some(own)) = (low_cut_hz(&i.title), own) {
+                        if f >= cap - 1.0 && own * 1.122 < cap as f64 {
+                            failures.push(format!(
+                                "{tag} {}: cut {f} Hz at the cap, own corner {own:.0} Hz",
+                                c.name
+                            ));
+                        }
+                    }
+                    for e in &i.evidence {
+                        eprintln!(
+                            "      {}: ref {:?} yours {:?} {}",
+                            e.what, e.reference, e.yours, e.unit
+                        );
+                    }
                 }
             }
             if vocal {

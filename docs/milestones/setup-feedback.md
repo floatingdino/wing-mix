@@ -383,3 +383,44 @@ Open:
 - The GUI (WingMix SetupView) shows the per-song report; the show report is in the protocol (`setup_show`) and the
   CLI, not yet in the GUI.
 
+## M083: low-cut ceiling, keys stem fallback, floor-tom weighting
+
+Measured on task/M083, 2026-12-21, no separation: the six runs rebuilt from the M081 per-song measurements
+(`ref-*`, `foh-*`, summary v4, keys roles `keys_synth` on 28/29) and cached profiles with `fixture_setup_eq`;
+`fixture_setup_show` (M081) on the same data still passes (no direction differs between any 2-/3-song subset).
+
+**Low cut ceiling.** The separated vocal and snare stems hold almost nothing under their "low corner" (vocals
+198–354 Hz, snare 140–157 Hz), so the cut asked for the instrument's cap whatever the channel held. For vocal and
+snare roles the cut is now at most the channel's own low corner × 1.12 (1/6 octave, floored at the role's
+minimum), and the item's confidence × 0.85 (the reference's low band is not trusted).
+
+| run / channel | own corner | before | after |
+|---|---|---|---|
+| ref-iknow VOX 1 / VOX 3 | 157 / 99 Hz | 200 / 200 Hz | 177 / 111 Hz |
+| ref-show VOX 2 | 140 Hz | 200 Hz | 157 Hz |
+| ref-holy VOX 2 | 157 Hz | 200 Hz | 177 Hz |
+| ref-holy VOX 1 / VOX 3 | 223 / 198 Hz | 200 / 200 Hz | 200 / 200 Hz (own content up there) |
+| foh-iknow VOX 1 / 2 / 3 | 157 / 157 / 99 Hz | 160 / 113 / 180 Hz | 160 / 113 / 111 Hz |
+| snare, ref-iknow / ref-holy / foh-iknow / foh-holy | 79 Hz | 113 / 120 / 120 / 120 Hz | 88 Hz in all four |
+
+Vocal low-cut range per run (before → after): ref-iknow 200 → 111–177 Hz, ref-show 200 → 157, ref-holy 200 →
+177–200, foh-iknow 113–180 → 111–160 Hz. The fixture test fails any vocal/snare cut at its cap while the channel's
+own corner × 1.12 is below the cap (it fails 6 cuts on the old code, none now). Kick, bass, toms and the rest keep
+the M078 corner (their reference low end is the instrument's).
+
+**Keys.** 28/29 map to the other/rest stem (confidence 0.70–0.81, FOH I Know 0.17 → "not compared"). With
+other/rest below the stem-confidence floor or absent, a keys channel is compared with the piano stem (confidence
+0.51–1.0 here) at match factor 0.8, with a note. The better-confidence of the two was not used: the piano stem scores
+1.0 on three FOH runs on which other/rest is fine (0.72–0.75), and a piano stem is another instrument's stem.
+foh-iknow 28 / 29: no comparison (1 / 0 items) → compared with the piano stem (5 / 3 items); all six runs now compare
+both channels (the fixture test fails otherwise).
+
+**Floor tom.** `match_toms_weighted`: each matched cluster earns up to 6 semitones of credit by its share of the
+stem's hits (the match count still comes first; unweighted `match_toms` is the same code with no weights). Holy
+Forever (clusters 61 Hz × 10 hits, 76 × 111, 88 × 15, 111 × 3; kit 67 / 120 / 137 Hz): Tom 3 (floor) matched the
+61 Hz cluster (60.6 Hz: "tune down ~1.8 st") and now the 76 Hz cluster (75.6 Hz, 111 hits: "tune up ~2 st"); Tom 2 stays on 88 Hz (15 hits) and Tom 1 on 111 Hz (3 hits). The show report's Tom 3 tuning for
+Holy is now "tune up" (reference 75.6 Hz vs 67.3), I Know 69.0 vs 67.5 Hz (within threshold): the songs agree
+on the dominant cluster, no direction flips.
+
+Still open: Tom 1's reference is a 3-hit cluster (110 Hz) while the kit's rack tom reads 137 Hz: sparse clusters
+that do get matched still carry their low confidence.
