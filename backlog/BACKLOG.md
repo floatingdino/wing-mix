@@ -93,3 +93,8 @@ Source of truth is each task file's header. `python3 tools/backlog.py --ready` l
 | M075 | Setup feedback in GUI, daemon protocol, CLI | M074 | sonnet |
 | M076 | Evaluate fine stems + setup feedback on fixtures | M074 | opus |
 | M077 | Flaky inproc remap test | - | sonnet |
+| M078 | Regularised EQ fit + slope-based low cut | M076 | opus |
+| M079 | Setup channel roles (keys, lead vs backing) + override | M076 | opus |
+| M080 | Fine cascade speed (karaoke pass) | M076 | sonnet |
+| M081 | Cross-song stability of setup advice | M078, M079 | opus |
+| M082 | Per-tom matching (cluster toms stem) | M078 | sonnet |
