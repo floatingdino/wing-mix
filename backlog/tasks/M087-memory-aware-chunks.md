@@ -2,10 +2,10 @@
 id: M087
 title: Size separation chunks by available memory
 stage: S4
-status: todo
-owner: -
+status: in_progress
+owner: agent-M087
 depends: [M086]
-branch: -
+branch: task/M087
 model: opus
 ---
 
@@ -27,3 +27,6 @@ plenty of free memory a song runs in one piece (M080 speed), on a tight one it f
 
 ## Log
 - 2026-12-23 coordinator: created at the user's request ("Allow for bigger chunks depending on available memory").
+- 2026-12-23 agent-M087: started on task/M087. Plan: per-pass `memory` model in cascades.json, budget from
+  sysctl/vm_stat or /proc/meminfo, chunk = clamp((budget − base)/slope, 60 s, song); `chunk`/`memory` dropped from
+  the cache key; measure the three models' constants, then Holy Forever at default and 4 GB budgets.
