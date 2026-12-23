@@ -1,9 +1,9 @@
 """How much memory a separation pass may use (M087). Stdlib only.
 
 ``available()`` probes the machine: macOS via ``sysctl -n hw.memsize`` (total) and ``vm_stat`` (free + inactive +
-speculative + purgeable pages × page size: macOS keeps "free" low on purpose and reclaims inactive/speculative/purgeable
-pages on demand, so "free" alone would read a few hundred MB on an idle machine); Linux via ``/proc/meminfo``
-(``MemAvailable``, ``MemTotal``); anything else, or a failed probe, gives ``None``.
+speculative + purgeable pages × page size: macOS keeps "free" low on purpose and reclaims inactive, speculative and
+purgeable pages on demand, so "free" alone can be a small fraction of what a process can get); Linux via
+``/proc/meminfo`` (``MemAvailable``, ``MemTotal``); anything else, or a failed probe, gives ``None``.
 
 ``budget()`` turns that into the memory a pass may plan for: a request's ``max_memory_gb``, else the env
 ``WINGMIX_STEMS_MAX_MEMORY_GB``, else ``fraction`` × available, never above ``total_cap`` × physical memory; without a

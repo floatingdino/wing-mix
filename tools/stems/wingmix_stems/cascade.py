@@ -30,8 +30,8 @@ Failure policy: a failing root pass fails the request; a failing child pass is r
 stem is kept as is. Passes run one at a time (bounded peak memory: one model and one chunk in RAM).
 
 Result: ``{"stems": {path: wav}, "tree": {parent: [children]}, "models": {pass_id: {...}}, "failed": {pass_id:
-msg}, "passes": [{id, model, version, device, elapsed_s, ok, gain, chunks, chunk_s, budget_gb, available_gb, budget_source,
-estimate_gb}]}`` (``chunk_s``: the chunk length used, the input's length when in one piece; ``budget_*`` only for a
+msg}, "passes": [{id, model, version, device, elapsed_s, ok, gain, chunks, chunk_s, budget_gb, available_gb,
+budget_source, estimate_gb}]}`` (``chunk_s``: the chunk length used, the input's length when in one piece; ``budget_*`` only for a
 memory-sized pass; ``estimate_gb``: the memory model's peak for ``chunk_s``); the root's parent key is ``""``.
 """
 

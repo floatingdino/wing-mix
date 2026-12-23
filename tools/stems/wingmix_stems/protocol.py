@@ -14,8 +14,8 @@ stdout, one message per line (anything else a library prints is routed to stderr
     {"id": 1, "error": "message"}                                    failure (the loop keeps serving)
 A cascade success reply adds "tree" ({parent: [children]}, root parent ""), "models" ({pass id: {model, version,
 input}}), "failed" ({pass id: message}: that child pass failed, its parent stem is kept) and "passes" (per-pass
-elapsed_s/device/gain, chunks/chunk_s and, for memory-sized passes,
-budget_gb/available_gb/budget_source/estimate_gb); "stems" is keyed by tree path ("vocals", "drums/kick", ...). See cascade.py.
+elapsed_s/device/gain, chunks/chunk_s and, for memory-sized passes, budget_gb/available_gb/budget_source/estimate_gb);
+"stems" is keyed by tree path ("vocals", "drums/kick", ...). See cascade.py.
 Stem outputs are float32 WAVs at the input sample rate. Exits on stdin EOF.
 """
 

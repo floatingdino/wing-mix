@@ -76,7 +76,8 @@ class ParseTest(unittest.TestCase):
 class BudgetTest(unittest.TestCase):
     def test_fraction_of_available_capped_by_physical(self):
         b = memory.budget(None, {}, probe(10, 64))
-        self.assertEqual((b["budget_gb"], b["available_gb"], b["total_gb"], b["source"]), (6.0, 10.0, 64.0, "available"))
+        self.assertEqual((b["budget_gb"], b["available_gb"], b["total_gb"], b["source"]),
+                         (6.0, 10.0, 64.0, "available"))
         # lots free on a machine: at most half of physical memory
         self.assertEqual(memory.budget(None, {}, probe(100, 128))["budget_gb"], 60.0)
         self.assertEqual(memory.budget(None, {}, probe(120, 128))["budget_gb"], 64.0)

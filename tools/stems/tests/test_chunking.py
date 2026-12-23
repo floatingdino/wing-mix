@@ -187,7 +187,7 @@ class PlanTest(unittest.TestCase):
         # a tight budget (4 GB, below every model's base): memory-sized passes fall back to the floor, fixed ones
         # keep their length; either way long inputs are chunked with a real overlap
         tight = lambda fraction, total_cap: {"budget_gb": 4.0, "available_gb": 6.0, "source": "request"}  # noqa: E731
-        roomy = lambda fraction, total_cap: {"budget_gb": 64.0, "available_gb": 100.0, "source": "available"}  # noqa: E731
+        roomy = lambda fraction, total_cap: {"budget_gb": 64.0, "source": "available"}  # noqa: E731
         for name, s in cascade.load_cascades().items():
             for p in s["passes"]:
                 secs, _ = cascade.pass_chunking(s, p, 644.0, tight)

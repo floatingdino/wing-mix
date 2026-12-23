@@ -95,6 +95,7 @@ fn config(cache: &Path, mode: &str) -> StemConfig {
         depth: StemDepth::Coarse,
         cascade: None,
         setup: true,
+        max_memory_gb: None,
     }
 }
 
@@ -126,6 +127,7 @@ fn tiny_request(dir: &Path) -> Request {
         model: "htdemucs".into(),
         device: "cpu".into(),
         cascade: None,
+        max_memory_gb: None,
     }
 }
 
@@ -389,8 +391,9 @@ fn fine_cascade_tree_quality_and_cache() {
     let cache = d.0.join("cache");
     let seen = Arc::new(Mutex::new(Vec::<f32>::new()));
     let s2 = seen.clone();
-    let sep = StemSeparator::new(fine_config(&cache, mock_cmd("")))
-        .with_progress(move |p| s2.lock().unwrap().push(p));
+    let mut cfg = fine_config(&cache, mock_cmd(""));
+    cfg.max_memory_gb = Some(3.5); // M087: sent as the request's max_memory_gb, reported per pass
+    let sep = StemSeparator::new(cfg).with_progress(move |p| s2.lock().unwrap().push(p));
     let (p, status) = profile_with_stems(&song, None, None, Ok(sep)).unwrap();
     assert_eq!(
         status,
@@ -471,9 +474,14 @@ fn fine_cascade_tree_quality_and_cache() {
         serde_json::from_slice(&std::fs::read(entries[0].path().join("meta.json")).unwrap())
             .unwrap();
     assert_eq!(meta["passes"].as_array().unwrap().len(), 3);
-    // a short reference is separated in one piece (M086 chunks only inputs longer than the spec's `chunk.seconds`)
+    // a short reference is separated in one piece (shorter than every pass's chunk floor); the memory budget
+    // came from the request (M087)
     for p in meta["passes"].as_array().unwrap() {
         assert_eq!(p["chunks"], 1, "{p}");
+        assert!(p["chunk_s"].as_f64().unwrap() > 0.0, "{p}");
+        assert_eq!(p["budget_source"], "request", "{p}");
+        assert_eq!(p["budget_gb"], 3.5, "{p}");
+        assert!(p["estimate_gb"].as_f64().unwrap() > 3.0, "{p}");
     }
     assert!(meta["stems"]["drums/kick"]
         .as_str()
@@ -499,6 +507,17 @@ fn fine_cache_keys_follow_spec() {
     let dead = || SidecarCommand::custom("/nonexistent/sidecar", vec![]);
     let hit = sep(fine_config(&cache, dead())).unwrap();
     assert_eq!(hit.dir, first.dir);
+    // hit whatever the chunking (M087): another memory budget, memory model or chunk setting keeps the key
+    let mut cfg = fine_config(&cache, dead());
+    cfg.max_memory_gb = Some(2.0);
+    let spec = cfg.cascade.as_mut().unwrap();
+    spec["chunk"] = serde_json::json!({"seconds": 30, "overlap_s": 2});
+    spec["passes"][0]["memory"] = serde_json::json!({"base_gb": 9.0, "mb_per_s": 99.0});
+    spec["passes"][2]
+        .as_object_mut()
+        .unwrap()
+        .remove("chunk");
+    assert_eq!(sep(cfg).unwrap().dir, first.dir);
     // miss when the spec changes (another karaoke model) ...
     let mut cfg = fine_config(&cache, dead());
     cfg.cascade.as_mut().unwrap()["passes"][2]["model"] =
@@ -594,6 +613,16 @@ fn fine_config_from_state_dir_and_specs() {
     assert_eq!(c.model, "fine");
     assert_eq!(c.version, "0.49.1");
     assert!(c.cache_model().starts_with("fine+") && c.cache_model().len() == 17);
+    // the key hashes the spec without its chunk / memory settings (M087)
+    let spec = c.cascade.clone().unwrap();
+    assert!(spec.get("chunk").is_some() && spec["passes"][0].get("memory").is_some());
+    let stripped = cache_spec(&spec);
+    assert!(stripped.get("chunk").is_none());
+    for p in stripped["passes"].as_array().unwrap() {
+        assert!(p.get("chunk").is_none() && p.get("memory").is_none(), "{p}");
+        assert!(p.get("outputs").is_some() && p.get("model").is_some());
+    }
+    assert_eq!(stripped["passes"][1]["params"], spec["passes"][1]["params"]);
     assert_eq!(c.timeout_for(240.0), Duration::from_secs(1560));
     std::fs::write(d.0.join("stems/installed.json"), r#"{"model":"htdemucs"}"#).unwrap();
     let c = StemConfig::from_state_dir(&d.0).unwrap();

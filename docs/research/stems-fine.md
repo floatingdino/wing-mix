@@ -112,11 +112,20 @@ checksum-verified downloader into `<state>/stems/cache/audio-separator-models`, 
 
 - Sidecar protocol 2 (protocol-1 requests unchanged): `{"model": "fine", "cascade": {…spec…}}` →
   `{stems: {"drums/kick": wav, …}, tree: {"": […], "drums": […]}, models: {pass: {model, version}}, failed: {pass:
-  msg}, passes: [{id, elapsed_s, device, gain, ok}]}`. Passes run one at a time (one model + one stem in memory);
-  progress is weighted across passes.
-- Rust (`mix-stems`): `StemConfig { depth: StemDepth::Fine, cascade: Some(spec) }`; cache key
-  `blake3(file)-<cascade>+<blake3(spec)[..12]>@<version>`, so any model change is a miss; every pass must report
-  the pinned version.
+  msg}, passes: [{id, elapsed_s, device, gain, ok, chunks, chunk_s, budget_gb, available_gb, budget_source,
+  estimate_gb}]}`. Passes run one at a time (one model + one chunk in memory); progress is weighted across passes.
+- Chunking (M086, M087; `cascade.py`, `memory.py`): each pass separates its input in grid-aligned overlapping chunks
+  (crossfaded where both chunks see the whole song's model windows, so the stems equal the one-piece ones up to float
+  rounding) whose length comes from the memory free at the start of the pass: budget = request `max_memory_gb`, else
+  env `WINGMIX_STEMS_MAX_MEMORY_GB`, else 0.6 × available (macOS `vm_stat` free + inactive + speculative + purgeable,
+  Linux `MemAvailable`, 8 GB assumed elsewhere) capped at 0.5 × physical memory; chunk = (budget − base) / slope
+  of the pass's `memory` model, at least `min_s` (60 s; karaoke 240 s). A song that fits runs in one piece. The memory
+  models are peak memory footprints measured on MPS (BS-Roformer-SW 4.3 GB + 12.2 MB/s, DrumSep 3.4 GB + 5.5 MB/s,
+  karaoke 4.3 GB + 3.8 MB/s) plus ~10 % / ~15 % margin; see docs/milestones/setup-feedback.md "M087".
+- Rust (`mix-stems`): `StemConfig { depth: StemDepth::Fine, cascade: Some(spec), max_memory_gb }`; cache key
+  `blake3(file)-<cascade>+<blake3(cache_spec(spec))[..12]>@<version>`, so any model change is a miss; `cache_spec`
+  drops the `chunk` / `memory` settings (M087: chunking does not change the stems, and tuning the memory models
+  keeps the cache); every pass must report the pinned version.
 - `mix-core`: `StemKind` gains `Kick, Snare, Toms, HiHat, Cymbals, LeadVocal, BackingVocal, OtherRest` with
   `parent()`/`path()`; `StemTargets` gains `fine`, `tree`, `quality` and `failed` (all `serde(default)`, omitted when
   empty: older cached profiles load unchanged, no schema bump). Masking and diagnosis keep using the coarse
