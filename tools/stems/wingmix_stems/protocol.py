@@ -4,6 +4,8 @@ stdin, one request per line:
     {"id": 1, "input_wav": "/x/in.wav", "out_dir": "/x/out", "model": "htdemucs", "device": "auto"}
     {"id": 2, ..., "model": "fine", "cascade": {...}}     fine cascade (protocol 2, M072); "cascade" is optional
                                                           (default: the named entry of cascades.json)
+    {"id": 3, ..., "model": "fine", "max_memory_gb": 4}   optional (M087): memory budget per pass, overrides the
+                                                          env WINGMIX_STEMS_MAX_MEMORY_GB and the probed budget
 stdout, one message per line (anything else a library prints is routed to stderr):
     {"ready": true, "protocol": 2}                                   once at start-up
     {"id": 1, "progress": 0.25}                                      zero or more
@@ -12,7 +14,8 @@ stdout, one message per line (anything else a library prints is routed to stderr
     {"id": 1, "error": "message"}                                    failure (the loop keeps serving)
 A cascade success reply adds "tree" ({parent: [children]}, root parent ""), "models" ({pass id: {model, version,
 input}}), "failed" ({pass id: message}: that child pass failed, its parent stem is kept) and "passes" (per-pass
-elapsed_s/device/gain); "stems" is keyed by tree path ("vocals", "drums/kick", ...). See cascade.py.
+elapsed_s/device/gain, chunks/chunk_s and, for memory-sized passes,
+budget_gb/available_gb/budget_source/estimate_gb); "stems" is keyed by tree path ("vocals", "drums/kick", ...). See cascade.py.
 Stem outputs are float32 WAVs at the input sample rate. Exits on stdin EOF.
 """
 
@@ -76,7 +79,8 @@ def serve(stdin, out, env):
                 spec = cascade.resolve_spec(model, req.get("cascade"))
                 backend = get_cascade_backend(spec, env)
                 res, version, device = cascade.run_cascade(
-                    backend, spec, req["input_wav"], req["out_dir"], req.get("device", "auto"), progress
+                    backend, spec, req["input_wav"], req["out_dir"], req.get("device", "auto"), progress,
+                    max_memory_gb=req.get("max_memory_gb"), env=env,
                 )
                 res.update(id=rid, model=model, version=version, device=device,
                            elapsed_s=round(time.time() - t0, 3))

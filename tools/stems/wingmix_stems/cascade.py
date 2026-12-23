@@ -9,19 +9,30 @@ Level handling: the pass input is pre-scaled to a 0.5 peak (backends that normal
 the outputs are scaled back, then by the least-squares gain that makes them sum to the input (clamped to x0.25..4;
 reported per pass). Children therefore keep their level relative to the mix.
 
-Chunking (M086): a spec (or a pass) may carry ``"chunk": {"seconds": S, "overlap_s": O}``. A pass then separates
-inputs longer than S seconds in chunks of at most S seconds that share at least O seconds with their neighbours,
-crossfaded over the overlap (raised cosine), and streams stems to disk, so peak memory no longer grows with the song
-(the BS-Roformer root pass held ~7.4 MB per second of audio). When the backend reports the model's own overlap-add
-grid (audio-separator's MDXC / Roformer models), chunks are aligned to it and overlap enough that every output sample
-outside the crossfade's guard zones sees the same model windows as in one piece: the stems equal the unchunked ones
-up to float rounding (see ``chunk_plan``). Inputs up to S seconds are separated in one piece, as before.
+Chunking (M086, M087): a pass separates an input longer than its chunk length in chunks that share an overlap with
+their neighbours, crossfaded over the overlap (raised cosine), and streams stems to disk, so peak memory is set by
+the chunk length, not the song's. When the backend reports the model's own overlap-add grid (audio-separator's MDXC /
+Roformer models), chunks are aligned to it and overlap enough that every output sample outside the crossfade's guard
+zones sees the same model windows as in one piece: the stems equal the unchunked ones up to float rounding (see
+``chunk_plan``). The chunk settings are the spec's ``chunk`` merged with the pass's own ``chunk``:
+
+- ``seconds`` > 0: fixed chunks of at most that many seconds (M086; tests, and passes without a memory model);
+- else, with a ``memory`` model (``{"base_gb", "mb_per_s"}``: the pass's measured peak memory is base + MB per second
+  of input, safety margin included), the chunk length comes from the memory the machine can spare at the start of
+  the pass (M087, ``memory.budget``: ``max_memory_gb`` of the request, else ``WINGMIX_STEMS_MAX_MEMORY_GB``, else
+  ``memory_fraction`` × available memory, at most ``total_cap`` × physical memory): (budget − base) / slope seconds,
+  at least ``min_s``; when the whole input fits, it is separated in one piece (no overlap separated twice);
+- neither: the whole input in one piece.
+
+``overlap_s`` is the minimum overlap (widened on a model grid). Inputs up to the chunk length run in one piece.
 
 Failure policy: a failing root pass fails the request; a failing child pass is recorded in ``failed`` and its parent
 stem is kept as is. Passes run one at a time (bounded peak memory: one model and one chunk in RAM).
 
 Result: ``{"stems": {path: wav}, "tree": {parent: [children]}, "models": {pass_id: {...}}, "failed": {pass_id:
-msg}, "passes": [{id, model, version, device, elapsed_s, ok, gain, chunks}]}``; the root's parent key is ``""``.
+msg}, "passes": [{id, model, version, device, elapsed_s, ok, gain, chunks, chunk_s, budget_gb, available_gb, budget_source,
+estimate_gb}]}`` (``chunk_s``: the chunk length used, the input's length when in one piece; ``budget_*`` only for a
+memory-sized pass; ``estimate_gb``: the memory model's peak for ``chunk_s``); the root's parent key is ``""``.
 """
 
 import json
@@ -29,7 +40,7 @@ import math
 import os
 import time
 
-from . import audioops
+from . import audioops, memory
 
 INPUT_PEAK = 0.5
 
@@ -86,8 +97,56 @@ def _up(x, a):
     return -(-x // a) * a
 
 
-def chunk_plan(spec, p, sr, grid=None):
-    """The ChunkPlan of pass ``p``: its ``chunk`` ({"seconds", "overlap_s"}) else the spec's; none = never chunk.
+def chunk_settings(spec, p):
+    """The pass's chunk settings: the spec's ``chunk`` updated with the pass's own."""
+    return dict(spec.get("chunk") or {}, **(p.get("chunk") or {}))
+
+
+def memory_model(spec, p):
+    """(base_gb, mb_per_s) of the pass's ``memory`` (else the spec's), or None."""
+    m = p.get("memory") or spec.get("memory")
+    if not m:
+        return None
+    return float(m["base_gb"]), float(m["mb_per_s"])
+
+
+MIN_CHUNK_S = 60.0
+
+
+def memory_chunk_seconds(model, budget_gb, duration_s, min_s=MIN_CHUNK_S):
+    """Chunk length in seconds for a pass whose peak memory is ``base_gb + mb_per_s`` × seconds of input under
+    ``budget_gb``: (budget − base) / slope, at least ``min_s``; 0 (= the whole input) when the input fits or the floor
+    is the whole input anyway."""
+    base, slope = model
+    if slope <= 0:
+        return 0.0
+    fit = (budget_gb - base) * 1000.0 / slope
+    secs = max(fit, float(min_s))
+    return 0.0 if secs >= duration_s else secs
+
+
+def pass_chunking(spec, p, duration_s, budget=None):
+    """(chunk seconds or 0 for none, report fields) for pass ``p`` on ``duration_s`` seconds of input.
+
+    ``budget(fraction, total_cap)`` returns ``memory.budget``'s dict; it is called only for a memory-sized pass.
+    """
+    c = chunk_settings(spec, p)
+    secs = float(c.get("seconds", 0) or 0)
+    if secs > 0:
+        return secs, {}
+    model = memory_model(spec, p)
+    if model is None:
+        return 0.0, {}
+    b = (budget or (lambda fraction, total_cap: memory.budget(fraction=fraction, total_cap=total_cap)))(
+        float(c.get("memory_fraction", memory.FRACTION)), float(c.get("total_cap", memory.TOTAL_CAP)))
+    secs = memory_chunk_seconds(model, b["budget_gb"], duration_s, float(c.get("min_s", MIN_CHUNK_S)))
+    info = {"budget_gb": b["budget_gb"], "available_gb": b.get("available_gb"), "budget_source": b["source"]}
+    return secs, info
+
+
+def chunk_plan(spec, p, sr, grid=None, seconds=None):
+    """The ChunkPlan of pass ``p`` for chunks of ``seconds`` (default: the chunk settings' fixed ``seconds``; 0 or
+    none = never chunk) overlapping by at least the settings' ``overlap_s``.
 
     ``chunk`` must be at least 3 overlaps (every chunk then has a stretch of its own between its two overlaps); on a
     grid it is raised to that if needed.
@@ -96,8 +155,9 @@ def chunk_plan(spec, p, sr, grid=None):
     whole input would have (``guard = window - step`` from each end): there the chunks reproduce the unchunked output
     and the crossfade changes nothing.
     """
-    c = p.get("chunk") or spec.get("chunk") or {}
-    secs, ov = float(c.get("seconds", 0)), float(c.get("overlap_s", 0))
+    c = chunk_settings(spec, p)
+    secs = float(c.get("seconds", 0) or 0) if seconds is None else float(seconds)
+    ov = float(c.get("overlap_s", 0))
     if secs <= 0:
         return ChunkPlan()
     chunk, overlap, align, guard = int(round(secs * sr)), int(round(ov * sr)), 1, 0
@@ -281,11 +341,21 @@ def _run_one(backend, p, src_wav, out_dir, device, sub, planner=None):
             w.close()
     if os.environ.get("WINGMIX_STEMS_KEEP_PASSES") != "1":
         _remove_tree(pass_dir)
-    return files, {"version": version, "device": used, "gain": round(gain, 4), "chunks": len(chunks)}
+    chunk_s = plan.chunk / sr if len(chunks) > 1 else n / sr  # the planned (longest) chunk
+    return files, {"version": version, "device": used, "gain": round(gain, 4), "chunks": len(chunks),
+                   "chunk_s": round(chunk_s, 1)}
 
 
-def run_cascade(backend, spec, input_wav, out_dir, device, progress):
-    """Executes ``spec``; returns (result dict, backend version, device)."""
+def run_cascade(backend, spec, input_wav, out_dir, device, progress, max_memory_gb=None, env=None,
+                probe=memory.available):
+    """Executes ``spec``; returns (result dict, backend version, device).
+
+    ``max_memory_gb`` (the request's) / ``env`` (``WINGMIX_STEMS_MAX_MEMORY_GB``) / ``probe`` (``memory.available``)
+    set the memory budget of memory-sized passes, read at the start of each pass (M087)."""
+
+    def budget(fraction, total_cap):
+        return memory.budget(max_memory_gb, env, probe, fraction, total_cap)
+
     os.makedirs(out_dir, exist_ok=True)
     passes = spec["passes"]
     if not passes or passes[0]["input"] != "mix":
@@ -307,7 +377,11 @@ def run_cascade(backend, spec, input_wav, out_dir, device, progress):
         try:
             if src is None:
                 raise RuntimeError("input stem %r not produced" % p["input"])
-            files, info = _run_one(backend, p, src, out_dir, device, sub, lambda sr, grid, p=p: chunk_plan(spec, p, sr, grid))
+            sr, _, n = audioops.info(src)
+            secs, mem = pass_chunking(spec, p, n / sr, budget)
+            entry.update(mem)
+            files, info = _run_one(backend, p, src, out_dir, device, sub,
+                                   lambda sr, grid, p=p, secs=secs: chunk_plan(spec, p, sr, grid, secs))
         except Exception as e:  # noqa: BLE001
             if p["input"] == "mix":
                 raise
@@ -327,7 +401,10 @@ def run_cascade(backend, spec, input_wav, out_dir, device, progress):
             if path not in kids:
                 kids.append(path)
         entry.update(ok=True, elapsed_s=round(time.time() - t0, 3), device=info["device"], gain=info["gain"],
-                     version=info["version"], chunks=info["chunks"])
+                     version=info["version"], chunks=info["chunks"], chunk_s=info["chunk_s"])
+        model = memory_model(spec, p)
+        if model and mem:
+            entry["estimate_gb"] = round(model[0] + model[1] * info["chunk_s"] / 1000.0, 2)
         report.append(entry)
         done_w += w
         progress(min(1.0, done_w / total_w))

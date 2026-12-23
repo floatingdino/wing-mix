@@ -151,6 +151,13 @@ class _Session:
         import gc
 
         gc.collect()
+        try:  # hand the MPS allocator's cached blocks back, so the next pass's memory probe sees them (M087)
+            import torch
+
+            if torch.backends.mps.is_available():
+                torch.mps.empty_cache()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def open_pass(p, device):

@@ -184,17 +184,25 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(w[300:600], cascade.fade_in(300))
 
     def test_shipped_cascades_chunk_long_inputs(self):
+        # a tight budget (4 GB, below every model's base): memory-sized passes fall back to the floor, fixed ones
+        # keep their length; either way long inputs are chunked with a real overlap
+        tight = lambda fraction, total_cap: {"budget_gb": 4.0, "available_gb": 6.0, "source": "request"}  # noqa: E731
+        roomy = lambda fraction, total_cap: {"budget_gb": 64.0, "available_gb": 100.0, "source": "available"}  # noqa: E731
         for name, s in cascade.load_cascades().items():
             for p in s["passes"]:
-                pl = cascade.chunk_plan(s, p, 44100)
-                self.assertTrue(60 * 44100 <= pl.chunk <= 300 * 44100, (name, p["id"]))
+                secs, _ = cascade.pass_chunking(s, p, 644.0, tight)
+                self.assertTrue(60 <= secs <= 300, (name, p["id"], secs))
+                pl = cascade.chunk_plan(s, p, 44100, None, secs)
                 self.assertGreater(pl.overlap, 44100, (name, p["id"]))
-                # on the real model grids (audio-separator 0.49.1 at the passes' overlap 2) at most 25 % extra work
+                # on the real model grids (audio-separator 0.49.1 at the passes' overlap 2) at most 45 % extra work
                 grid = GRIDS.get(p["model"])
                 if grid:
-                    pl = cascade.chunk_plan(s, p, 44100, grid)
+                    pl = cascade.chunk_plan(s, p, 44100, grid, secs)
                     self.assertLessEqual(pl.chunk, 300 * 44100)
-                    self.assertLessEqual(pl.overlap / (pl.chunk - pl.overlap), 0.25, (name, p["id"]))
+                    self.assertLessEqual(pl.overlap / (pl.chunk - pl.overlap), 0.45, (name, p["id"]))
+                # plenty of memory: a 10:44 song runs in one piece (only the fixed-chunk Demucs passes chunk)
+                secs, _ = cascade.pass_chunking(s, p, 644.0, roomy)
+                self.assertEqual(secs == 0, "memory" in p, (name, p["id"], secs))
 
 
 class ReassemblyTest(unittest.TestCase):

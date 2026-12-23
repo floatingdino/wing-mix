@@ -5,13 +5,14 @@
     "backend": "audio-separator",
     "package": "audio-separator[cpu]==0.49.1",
     "version": "0.49.1",
-    "chunk": {"seconds": 120, "overlap_s": 6},
+    "chunk": {"overlap_s": 6, "min_s": 60, "memory_fraction": 0.6, "total_cap": 0.5},
     "passes": [
       {
         "id": "root",
         "input": "mix",
         "model": "BS-Roformer-SW.ckpt",
         "weight": 0.5,
+        "memory": {"base_gb": 4.7, "mb_per_s": 14.0},
         "outputs": {
           "vocals": "vocals",
           "drums": "drums",
@@ -28,6 +29,7 @@
         "model": "MDX23C-DrumSep-aufr33-jarredou.ckpt",
         "weight": 0.12,
         "params": {"overlap": 2},
+        "memory": {"base_gb": 3.7, "mb_per_s": 6.3},
         "outputs": {
           "kick": "drums/kick",
           "snare": "drums/snare",
@@ -43,7 +45,8 @@
         "model": "bs_roformer_karaoke_frazer_becruily.ckpt",
         "weight": 0.38,
         "params": {"overlap": 2, "precision": "fp16"},
-        "chunk": {"seconds": 240, "overlap_s": 6},
+        "memory": {"base_gb": 4.7, "mb_per_s": 4.3},
+        "chunk": {"min_s": 240},
         "outputs": {"vocals": "vocals/lead", "instrumental": "vocals/backing"}
       }
     ],
@@ -62,13 +65,14 @@
     "backend": "audio-separator",
     "package": "audio-separator[cpu]==0.49.1",
     "version": "0.49.1",
-    "chunk": {"seconds": 120, "overlap_s": 6},
+    "chunk": {"overlap_s": 6, "min_s": 60, "memory_fraction": 0.6, "total_cap": 0.5},
     "passes": [
       {
         "id": "root",
         "input": "mix",
         "model": "htdemucs_ft.yaml",
         "weight": 0.45,
+        "chunk": {"seconds": 120},
         "outputs": {"vocals": "vocals", "drums": "drums", "bass": "bass", "other": "other"}
       },
       {
@@ -76,6 +80,7 @@
         "input": "other",
         "model": "htdemucs_6s.yaml",
         "weight": 0.15,
+        "chunk": {"seconds": 120},
         "outputs": {
           "guitar": "other/guitar",
           "piano": "other/piano",
@@ -91,6 +96,7 @@
         "model": "MDX23C-DrumSep-aufr33-jarredou.ckpt",
         "weight": 0.25,
         "params": {"overlap": 2},
+        "memory": {"base_gb": 3.7, "mb_per_s": 6.3},
         "outputs": {
           "kick": "drums/kick",
           "snare": "drums/snare",
@@ -106,7 +112,8 @@
         "model": "bs_roformer_karaoke_frazer_becruily.ckpt",
         "weight": 0.15,
         "params": {"overlap": 2, "precision": "fp16"},
-        "chunk": {"seconds": 240, "overlap_s": 6},
+        "memory": {"base_gb": 4.7, "mb_per_s": 4.3},
+        "chunk": {"min_s": 240},
         "outputs": {"vocals": "vocals/lead", "instrumental": "vocals/backing"}
       }
     ],
