@@ -2,7 +2,7 @@
 id: M087
 title: Size separation chunks by available memory
 stage: S4
-status: review
+status: done
 owner: agent-M087
 depends: [M086]
 branch: task/M087
