@@ -513,10 +513,7 @@ fn fine_cache_keys_follow_spec() {
     let spec = cfg.cascade.as_mut().unwrap();
     spec["chunk"] = serde_json::json!({"seconds": 30, "overlap_s": 2});
     spec["passes"][0]["memory"] = serde_json::json!({"base_gb": 9.0, "mb_per_s": 99.0});
-    spec["passes"][2]
-        .as_object_mut()
-        .unwrap()
-        .remove("chunk");
+    spec["passes"][2].as_object_mut().unwrap().remove("chunk");
     assert_eq!(sep(cfg).unwrap().dir, first.dir);
     // miss when the spec changes (another karaoke model) ...
     let mut cfg = fine_config(&cache, dead());

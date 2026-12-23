@@ -542,3 +542,71 @@ chunks, a 6 s overlap and no grid alignment (the model's windows then fall elsew
 stem by an SNR of only 9–27 dB, with level changes up to 0.57 dB (I Know's quiet piano, p50 −29 dB), at 2.2 GB.
 
 The `chunk` spec is part of the stem cache key, so cached fine stems are separated once more after this change.
+~~(M087: no longer; the key drops `chunk` and `memory`.)~~ See M087.
+
+## M087: memory-aware chunk length
+
+Measured on task/M087, 2026-12-23, same machine and method as M086 (MacBook Pro M4 Max, 128 GB, MPS, audio-separator
+0.49.1, the installed fine venv running the worktree's sidecar directly, `/usr/bin/time -l`), Holy Forever decoded to
+16-bit 44.1 kHz WAV (`afconvert -d LEI16@44100`). Load average 1.7–3 during the runs, so times are ±10 %.
+
+**What changed.** A pass no longer uses a fixed 120 s (karaoke 240 s) chunk. At the start of each pass the sidecar
+reads the memory the machine can spare (`tools/stems/wingmix_stems/memory.py`, stdlib only: macOS `sysctl -n
+hw.memsize` + `vm_stat` free + inactive + speculative + purgeable pages; Linux `/proc/meminfo` `MemAvailable`; an
+assumed 8 GB elsewhere), takes a budget of 0.6 × available capped at 0.5 × physical memory, and sizes the chunk from
+the pass's memory model in `cascades.json` (`memory: {base_gb, mb_per_s}`): chunk = (budget − base) / slope, at least
+`min_s` (60 s; karaoke 240 s, where 3 grid steps of overlap are 35 s), and the whole song when it fits. Chunks stay
+aligned to the model's grid (M086), so the root's 60 s floor becomes 55.7 s (12 steps of 4.64 s). Overrides: the
+request's `max_memory_gb` beats the env `WINGMIX_STEMS_MAX_MEMORY_GB`, which beats the probe; a fixed
+`chunk.seconds` in a spec still chunks at that length (tests, and fine-demucs' two Demucs passes, which have no
+grid and no memory model). Each pass reports `chunks`, `chunk_s`, `budget_gb`, `available_gb`, `budget_source` and
+`estimate_gb` (sidecar `passes[]`, `mix_stems::PassReport`, the cache entry's meta). `mix_stems::StemConfig` gained
+`max_memory_gb` (sent per request); the daemon has no setting for it yet: the env variable it passes to the sidecar
+works.
+
+**Memory model.** RSS misses the MPS (Metal) buffers, which on unified memory come out of the same RAM, so the model
+uses the kernel's peak memory footprint (`/usr/bin/time -l` on the venv's python itself). One pass alone, unchunked, on
+60 s and 180 s excerpts of the song:
+
+| Pass (model) | Footprint 60 s / 180 s (GB) | Fit | RSS 60 s / 180 s (GB) | In cascades.json (+ margin) |
+|---|---|---|---|---|
+| root (BS-Roformer-SW) | 5.04 / 6.51 | 4.30 GB + 12.2 MB/s | 1.82 / 2.68 (1.39 GB + 7.2 MB/s) | 4.7 GB + 14.0 MB/s |
+| drums (MDX23C DrumSep, overlap 2) | 3.69 / 4.35 | 3.36 GB + 5.5 MB/s | 1.45 / 2.11 | 3.7 GB + 6.3 MB/s |
+| vocals (karaoke BS-Roformer, overlap 2, fp16) | 4.53 / 4.98 | 4.30 GB + 3.8 MB/s | 1.23 / 1.61 | 4.7 GB + 4.3 MB/s |
+
+Margin: ~10 % on the base, ~15 % on the slope. The model is conservative at full length: the root on the whole
+644 s song is estimated at 13.7 GB and the whole cascade peaked at 10.2 GB (growth flattens above 180 s); at the 4 GB
+budget the estimates (5.5 / 4.1 / 5.7 GB) bound the measured 5.3 GB. The constants are measured on MPS; on CPU the
+Metal share is absent, so they over-estimate there too.
+
+**Holy Forever (644 s), whole fine cascade:**
+
+| Run | Budget | Chunks root / drums / vocals (chunk s) | Peak RSS (GB) | Peak footprint (GB) | Wall time (s): total (root / drums / vocals) |
+|---|---|---|---|---|---|
+| pre-M086 (M080) | — | 1 / 1 / 1 | 7.57 | — | 308 |
+| M086 | fixed 120 / 240 s | 7 / 6 / 4 | 2.87 | — | 371 (174 / 42 / 155) |
+| (a) M087 default | 57.0 GB (0.6 × 95 GB available, cap 68.7) | 1 / 1 / 1 (644) | 6.74 | 10.20 | 298 (125 / 30 / 143) |
+| (b) M087 `max_memory_gb` 4 | 4.0 GB (request) | 16 / 13 / 4 (55.7 / 59.2 / 232.2) | 2.67 | 5.26 | 381 (162 / 47 / 172) |
+
+On a machine with room the song runs in one piece again (M080 speed, nothing separated twice: −20 % wall time
+against M086). With 4 GB, below every model's base, each pass falls back to its floor: peak RSS slightly under M086
+(2.67 vs 2.87 GB) at about M086's time (the root's 30 % overlap work at 55.7 s chunks offset by load differences).
+A machine with 8 GB free gets a 4.8 GB budget: root at the floor, drums ≈ 175 s chunks, karaoke 240 s.
+
+**Stems, (b) against (a)** (M086's numpy proxy: level rel. mix on 2.9 s windows p50 / p90, bleed in (window,
+1/3-octave band) cells where the siblings are ≥ 10 dB louder, SNR of (b) against (a)): every one of the 14 stems
+(vocals, drums, bass, other; kick, snare, toms, hi-hat, cymbals; guitar, piano, rest; lead, backing) has the same
+p50, p90 and bleed to 0.00 dB (tolerances 0.5 / 1 dB). SNR: drums 162, drum children 128–146, bass 100, other / vocals
+86, guitar / piano / rest 77–93, lead / backing 75 / 68 dB (fp16 karaoke).
+
+**Cache key.** The memory-derived chunk length never enters the key: it is not in the spec (the sidecar computes it,
+the spec object is untouched). `StemConfig::cache_model` now hashes `cache_spec(spec)`, the spec without the `chunk`
+and `memory` settings of the spec and its passes. Reasons: chunking does not change the stems (above; M086 showed the
+same for the fixed chunks), the chunk length now depends on the machine, and the memory constants are tuning that
+should not throw stems away. Stripped, the `fine` / `fine-demucs` specs equal the M080 specs, so the key is M080's
+again: stems cached before M086 are hits, stems cached by M086 are separated once more. The Demucs passes of
+`fine-demucs` are not grid-aligned (their fixed 120 s chunks change the stems slightly, as in M086); that is the
+accepted cost for the fallback.
+
+Proposed follow-ups: a daemon / GUI setting for `max_memory_gb` (today only the env variable); refit the memory model
+with a third length (360 s) so the full-length estimate is less conservative.
