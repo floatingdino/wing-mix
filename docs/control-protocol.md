@@ -333,6 +333,15 @@ delay) with the reference's numbers next to yours.
   `stems.hint` point at `tools/stems/install.sh --profile fine --approved` (docs/research/stems-fine.md). Test
   hook: `WINGMIX_STEMS_MOCK_DIR=<repo>/tools/stems` (+ `WINGMIX_STEMS_MOCK_PROFILE=coarse`) runs the stdlib mock
   sidecar instead of the uv sidecar.
+- **Separation memory (M086, M087).** Each fine-cascade pass sizes its chunks from the memory the machine can spare
+  when the pass starts: 0.6 × available (macOS `vm_stat` free + inactive + speculative + purgeable pages, Linux
+  `MemAvailable`; 8 GB assumed elsewhere), at most half of physical memory, against the pass's memory model in
+  `cascades.json` (`memory`: base GB + MB per second of input). A song that fits is separated in one piece; otherwise
+  in grid-aligned overlapping chunks of at least 60 s (karaoke 240 s), whose stems equal the one-piece ones up to
+  float rounding. The daemon's environment variable `WINGMIX_STEMS_MAX_MEMORY_GB` (inherited by the sidecar) fixes
+  the budget instead; `mix_stems::StemConfig.max_memory_gb` sends it per request (`max_memory_gb`). Chunking is not
+  part of the stem cache key. The cache entry's `passes[]` reports `chunks`, `chunk_s`, `budget_gb`, `available_gb`,
+  `budget_source` and `estimate_gb` per pass.
 - **Stale sidecar (M085).** `stems` (in `setup_get` and `status.setup`) is `{installed, profile, fine, model, install,
   hint, stale, update?}`. install.sh records `sources_hash` in `<state>/stems/installed.json`: FNV-1a 64 over the
   `wingmix_stems` package sources (`*.py` + `cascades.json`, `__pycache__` skipped, sorted by relative path, each as

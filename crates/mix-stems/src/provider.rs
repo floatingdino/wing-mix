@@ -59,6 +59,25 @@ pub fn cascade_names() -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The part of a cascade spec that decides the stems, hashed into the cache key: the spec without the `chunk` and
+/// `memory` settings of the spec and its passes (M087). How a pass is chunked is an execution detail like the
+/// device: on the models whose overlap-add grid the sidecar knows (every pass of `fine`) chunked stems equal the
+/// one-piece ones up to float rounding (M086), and the chunk length now depends on the machine's free memory, so
+/// it must not split the cache. The memory models are tuning constants; changing them keeps the cache.
+pub fn cache_spec(spec: &Value) -> Value {
+    const RUNTIME: [&str; 2] = ["chunk", "memory"];
+    let mut s = spec.clone();
+    if let Some(o) = s.as_object_mut() {
+        o.retain(|k, _| !RUNTIME.contains(&k.as_str()));
+        if let Some(passes) = o.get_mut("passes").and_then(Value::as_array_mut) {
+            for p in passes.iter_mut().filter_map(Value::as_object_mut) {
+                p.retain(|k, _| !RUNTIME.contains(&k.as_str()));
+            }
+        }
+    }
+    s
+}
+
 /// How finely to separate.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum StemDepth {
@@ -87,6 +106,9 @@ pub struct StemConfig {
     pub cascade: Option<Value>,
     /// M074: measure every stem for setup feedback (`StemTargets.setup`; part of the provider id).
     pub setup: bool,
+    /// M087: memory budget per cascade pass, GB (sent as the request's `max_memory_gb`; None = the sidecar's
+    /// own budget). Not part of the cache key: it only changes how the passes are chunked.
+    pub max_memory_gb: Option<f64>,
 }
 
 impl StemConfig {
@@ -107,6 +129,7 @@ impl StemConfig {
             depth: StemDepth::Coarse,
             cascade: None,
             setup: true,
+            max_memory_gb: None,
         }
     }
 
@@ -156,11 +179,12 @@ impl StemConfig {
         }
     }
 
-    /// The model component of the cache key: the model, or `<cascade>+<blake3(spec)[..12]>`.
+    /// The model component of the cache key: the model, or `<cascade>+<blake3(spec)[..12]>` where the spec is
+    /// hashed without its `chunk` / `memory` settings ([`cache_spec`]).
     pub fn cache_model(&self) -> String {
         match &self.cascade {
             Some(spec) if self.depth == StemDepth::Fine => {
-                let h = blake3::hash(spec.to_string().as_bytes()).to_hex();
+                let h = blake3::hash(cache_spec(spec).to_string().as_bytes()).to_hex();
                 format!("{}+{}", self.model, &h[..12])
             }
             _ => self.model.clone(),
@@ -268,6 +292,7 @@ impl StemSeparator {
                 StemDepth::Fine => self.cfg.cascade.clone(),
                 StemDepth::Coarse => None,
             },
+            max_memory_gb: self.cfg.max_memory_gb,
         };
         let timeout = self.cfg.timeout_for(audio.duration_s());
         let mut report = |p: f32| {

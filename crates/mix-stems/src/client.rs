@@ -121,6 +121,9 @@ pub struct Request {
     pub device: String,
     /// Fine cascade spec (an entry of `cascades.json`) sent inline; None for a coarse request.
     pub cascade: Option<Value>,
+    /// Memory budget per cascade pass in GB (M087: sizes the pass's chunks); None = the sidecar's own (the env
+    /// `WINGMIX_STEMS_MAX_MEMORY_GB`, else a fraction of the memory available at the start of each pass).
+    pub max_memory_gb: Option<f64>,
 }
 
 /// The model one cascade pass ran (reply `models[pass id]`).
@@ -153,6 +156,21 @@ pub struct PassReport {
     /// How many chunks the pass separated its input in (M086; 1 = whole input, absent from older sidecars).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chunks: Option<u32>,
+    /// The chunk length used, s (the input's length when in one piece; M087).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chunk_s: Option<f64>,
+    /// Memory-sized passes (M087): the budget the chunk length was chosen for, GB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_gb: Option<f64>,
+    /// Memory the machine could spare at the start of the pass, GB (None when unknown).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available_gb: Option<f64>,
+    /// Where the budget came from: `available`, `request`, `env` or `default` (no probe).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_source: Option<String>,
+    /// The pass's memory model at `chunk_s`, GB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate_gb: Option<f64>,
     #[serde(default)]
     pub error: Option<String>,
 }
@@ -237,6 +255,9 @@ pub fn run_sidecar(
     });
     if let Some(c) = &req.cascade {
         line["cascade"] = c.clone();
+    }
+    if let Some(gb) = req.max_memory_gb.filter(|g| *g > 0.0) {
+        line["max_memory_gb"] = json!(gb);
     }
     let line = line.to_string();
 
