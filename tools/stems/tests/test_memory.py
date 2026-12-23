@@ -74,20 +74,21 @@ class ParseTest(unittest.TestCase):
 
 
 class BudgetTest(unittest.TestCase):
-    def test_fraction_of_available_capped_by_physical(self):
+    def test_three_quarters_of_available_capped_at_16_gb(self):
         b = memory.budget(None, {}, probe(10, 64))
         self.assertEqual((b["budget_gb"], b["available_gb"], b["total_gb"], b["source"]),
-                         (6.0, 10.0, 64.0, "available"))
-        # lots free on a machine: at most half of physical memory
-        self.assertEqual(memory.budget(None, {}, probe(100, 128))["budget_gb"], 60.0)
-        self.assertEqual(memory.budget(None, {}, probe(120, 128))["budget_gb"], 64.0)
+                         (7.5, 10.0, 64.0, "available"))
+        # lots free on a machine: at most 16 GB
+        self.assertEqual(memory.budget(None, {}, probe(20, 128))["budget_gb"], 15.0)
+        self.assertEqual(memory.budget(None, {}, probe(100, 128))["budget_gb"], 16.0)
+        self.assertEqual(memory.budget(None, {}, probe(100, 128), max_gb=32)["budget_gb"], 32.0)
         self.assertEqual(memory.budget(None, {}, probe(10, 64), fraction=0.5)["budget_gb"], 5.0)
-        self.assertEqual(memory.budget(None, {}, probe(10, None))["budget_gb"], 6.0)
+        self.assertEqual(memory.budget(None, {}, probe(10, None))["budget_gb"], 7.5)
 
     def test_unknown_machine_gets_a_conservative_default(self):
         b = memory.budget(None, {}, probe(None, None))
         self.assertEqual(b["source"], "default")
-        self.assertLessEqual(b["budget_gb"], 0.6 * memory.DEFAULT_AVAILABLE_GB)
+        self.assertLessEqual(b["budget_gb"], 0.75 * memory.DEFAULT_AVAILABLE_GB)
         self.assertIsNone(b["available_gb"])
 
     def test_overrides_request_then_env(self):
@@ -127,16 +128,16 @@ class ChunkLengthTest(unittest.TestCase):
     def test_pass_chunking_settings(self):
         calls = []
 
-        def budget(fraction, total_cap):
-            calls.append((fraction, total_cap))
+        def budget(fraction, max_gb):
+            calls.append((fraction, max_gb))
             return {"budget_gb": 8.0, "available_gb": 20.0, "source": "available"}
 
-        spec = {"chunk": {"overlap_s": 6, "min_s": 60, "memory_fraction": 0.4, "total_cap": 0.3}, "passes": []}
+        spec = {"chunk": {"overlap_s": 6, "min_s": 60, "memory_fraction": 0.4, "max_gb": 12}, "passes": []}
         p = {"id": "root", "memory": {"base_gb": 4.7, "mb_per_s": 14.0}}
         secs, info = cascade.pass_chunking(spec, p, 644.0, budget)
         self.assertAlmostEqual(secs, 3300 / 14.0)
         self.assertEqual(info, {"budget_gb": 8.0, "available_gb": 20.0, "budget_source": "available"})
-        self.assertEqual(calls, [(0.4, 0.3)])
+        self.assertEqual(calls, [(0.4, 12.0)])
         # a pass's own min_s (the karaoke pass: 240 s)
         secs, _ = cascade.pass_chunking(spec, dict(p, chunk={"min_s": 300}), 644.0, budget)
         self.assertEqual(secs, 300.0)
@@ -185,20 +186,20 @@ class RunTest(unittest.TestCase):
         return be, res
 
     def test_budget_sets_chunks_and_report(self):
-        be, res = self.run_spec(spec_mem(), "c", env={}, probe=probe(3.0, 64))  # 1.8 GB: 0.8 s chunks
+        be, res = self.run_spec(spec_mem(), "c", env={}, probe=probe(2.4, 64))  # 1.8 GB: 0.8 s chunks
         p = res["passes"][0]
         self.assertEqual(p["chunks"], len(be.calls))
         self.assertGreater(p["chunks"], 3)
         self.assertTrue(all(c <= int(0.8 * SR) + 1 for c in be.calls), be.calls)
         self.assertAlmostEqual(p["chunk_s"], 0.8, places=1)
-        self.assertEqual((p["budget_gb"], p["available_gb"], p["budget_source"]), (1.8, 3.0, "available"))
+        self.assertEqual((p["budget_gb"], p["available_gb"], p["budget_source"]), (1.8, 2.4, "available"))
         self.assertAlmostEqual(p["estimate_gb"], 1.8, places=1)
 
     def test_whole_song_fits_in_one_piece(self):
         be, res = self.run_spec(spec_mem(), "w", env={}, probe=probe(100.0, 64))
         p = res["passes"][0]
         self.assertEqual((p["chunks"], p["chunk_s"], be.calls), (1, 3.0, [3 * SR]))
-        self.assertEqual(p["budget_gb"], 32.0)
+        self.assertEqual(p["budget_gb"], 16.0)
         self.assertAlmostEqual(p["estimate_gb"], 4.0)
 
     def test_floor(self):

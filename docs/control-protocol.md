@@ -334,8 +334,8 @@ delay) with the reference's numbers next to yours.
   hook: `WINGMIX_STEMS_MOCK_DIR=<repo>/tools/stems` (+ `WINGMIX_STEMS_MOCK_PROFILE=coarse`) runs the stdlib mock
   sidecar instead of the uv sidecar.
 - **Separation memory (M086, M087).** Each fine-cascade pass sizes its chunks from the memory the machine can spare
-  when the pass starts: 0.6 × available (macOS `vm_stat` free + inactive + speculative + purgeable pages, Linux
-  `MemAvailable`; 8 GB assumed elsewhere), at most half of physical memory, against the pass's memory model in
+  when the pass starts: 0.75 × available (macOS `vm_stat` free + inactive + speculative + purgeable pages, Linux
+  `MemAvailable`; 8 GB assumed elsewhere), at most 16 GB, against the pass's memory model in
   `cascades.json` (`memory`: base GB + MB per second of input). A song that fits is separated in one piece; otherwise
   in grid-aligned overlapping chunks of at least 60 s (karaoke 240 s), whose stems equal the one-piece ones up to
   float rounding. The daemon's environment variable `WINGMIX_STEMS_MAX_MEMORY_GB` (inherited by the sidecar) fixes

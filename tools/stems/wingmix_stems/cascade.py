@@ -20,7 +20,7 @@ zones sees the same model windows as in one piece: the stems equal the unchunked
 - else, with a ``memory`` model (``{"base_gb", "mb_per_s"}``: the pass's measured peak memory is base + MB per second
   of input, safety margin included), the chunk length comes from the memory the machine can spare at the start of
   the pass (M087, ``memory.budget``: ``max_memory_gb`` of the request, else ``WINGMIX_STEMS_MAX_MEMORY_GB``, else
-  ``memory_fraction`` × available memory, at most ``total_cap`` × physical memory): (budget − base) / slope seconds,
+  ``memory_fraction`` × available memory, at most ``max_gb``): (budget − base) / slope seconds,
   at least ``min_s``; when the whole input fits, it is separated in one piece (no overlap separated twice);
 - neither: the whole input in one piece.
 
@@ -128,7 +128,7 @@ def memory_chunk_seconds(model, budget_gb, duration_s, min_s=MIN_CHUNK_S):
 def pass_chunking(spec, p, duration_s, budget=None):
     """(chunk seconds or 0 for none, report fields) for pass ``p`` on ``duration_s`` seconds of input.
 
-    ``budget(fraction, total_cap)`` returns ``memory.budget``'s dict; it is called only for a memory-sized pass.
+    ``budget(fraction, max_gb)`` returns ``memory.budget``'s dict; it is called only for a memory-sized pass.
     """
     c = chunk_settings(spec, p)
     secs = float(c.get("seconds", 0) or 0)
@@ -137,8 +137,8 @@ def pass_chunking(spec, p, duration_s, budget=None):
     model = memory_model(spec, p)
     if model is None:
         return 0.0, {}
-    b = (budget or (lambda fraction, total_cap: memory.budget(fraction=fraction, total_cap=total_cap)))(
-        float(c.get("memory_fraction", memory.FRACTION)), float(c.get("total_cap", memory.TOTAL_CAP)))
+    b = (budget or (lambda fraction, max_gb: memory.budget(fraction=fraction, max_gb=max_gb)))(
+        float(c.get("memory_fraction", memory.FRACTION)), float(c.get("max_gb", memory.MAX_GB)))
     secs = memory_chunk_seconds(model, b["budget_gb"], duration_s, float(c.get("min_s", MIN_CHUNK_S)))
     info = {"budget_gb": b["budget_gb"], "available_gb": b.get("available_gb"), "budget_source": b["source"]}
     return secs, info
@@ -353,8 +353,8 @@ def run_cascade(backend, spec, input_wav, out_dir, device, progress, max_memory_
     ``max_memory_gb`` (the request's) / ``env`` (``WINGMIX_STEMS_MAX_MEMORY_GB``) / ``probe`` (``memory.available``)
     set the memory budget of memory-sized passes, read at the start of each pass (M087)."""
 
-    def budget(fraction, total_cap):
-        return memory.budget(max_memory_gb, env, probe, fraction, total_cap)
+    def budget(fraction, max_gb):
+        return memory.budget(max_memory_gb, env, probe, fraction, max_gb)
 
     os.makedirs(out_dir, exist_ok=True)
     passes = spec["passes"]

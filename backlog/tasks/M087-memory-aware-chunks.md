@@ -54,3 +54,4 @@ plenty of free memory a song runs in one piece (M080 speed), on a tight one it f
     `make check` green (incl. python_unit_tests).
   - Proposed follow-ups: daemon/GUI setting for `max_memory_gb` (env works today); refit memory models with a
     third length (360 s) — the linear fit over-estimates the root at 644 s by ~35 % (13.7 vs 10.2 GB).
+- 2026-12-23 coordinator: default budget changed at the user's request to min(16 GB, 0.75 × available) (was 0.6 × available, at most 0.5 × physical); `chunk.max_gb` replaces `total_cap`.

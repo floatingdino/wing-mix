@@ -6,8 +6,8 @@ purgeable pages on demand, so "free" alone can be a small fraction of what a pro
 ``/proc/meminfo`` (``MemAvailable``, ``MemTotal``); anything else, or a failed probe, gives ``None``.
 
 ``budget()`` turns that into the memory a pass may plan for: a request's ``max_memory_gb``, else the env
-``WINGMIX_STEMS_MAX_MEMORY_GB``, else ``fraction`` × available, never above ``total_cap`` × physical memory; without a
-probe a conservative ``DEFAULT_AVAILABLE_GB``.
+``WINGMIX_STEMS_MAX_MEMORY_GB``, else ``fraction`` × available, never above ``max_gb``; without a probe ``fraction`` ×
+a conservative ``DEFAULT_AVAILABLE_GB``.
 """
 
 import os
@@ -17,8 +17,8 @@ import sys
 
 GB = 1e9
 ENV = "WINGMIX_STEMS_MAX_MEMORY_GB"
-FRACTION = 0.6  # of the available memory
-TOTAL_CAP = 0.5  # of physical memory, whatever is available
+FRACTION = 0.75  # of the available memory
+MAX_GB = 16.0  # whatever is available (the user's choice, 2026-12-23)
 DEFAULT_AVAILABLE_GB = 8.0  # unknown platform / failed probe: assume a small machine (also its total)
 
 _VM_PAGE = re.compile(r"page size of (\d+) bytes")
@@ -81,12 +81,12 @@ def _positive(v):
     return v if v > 0 else None
 
 
-def budget(request_gb=None, env=None, probe=available, fraction=FRACTION, total_cap=TOTAL_CAP):
+def budget(request_gb=None, env=None, probe=available, fraction=FRACTION, max_gb=MAX_GB):
     """The memory budget for one pass: ``{"budget_gb", "available_gb", "total_gb", "source"}``.
 
     ``source`` is ``request`` (the request's ``max_memory_gb``), ``env`` (``WINGMIX_STEMS_MAX_MEMORY_GB``),
-    ``available`` (``fraction`` × the probed available memory, at most ``total_cap`` × physical memory) or ``default``
-    (nothing probed: ``fraction`` × ``DEFAULT_AVAILABLE_GB``). An override is used as is (not capped): the user knows
+    ``available`` (``fraction`` × the probed available memory, at most ``max_gb``) or ``default`` (nothing probed:
+    ``fraction`` × ``DEFAULT_AVAILABLE_GB``, at most ``max_gb``). An override is used as is (not capped): the user knows
     their machine. ``available_gb`` / ``total_gb`` are reported (None when unknown) whatever the source.
     """
     env = os.environ if env is None else env
@@ -100,11 +100,9 @@ def budget(request_gb=None, env=None, probe=available, fraction=FRACTION, total_
             return dict(out, budget_gb=v, source=src)
     if avail_gb is None:
         a = DEFAULT_AVAILABLE_GB
-        b = min(fraction * a, total_cap * (total_gb or a))
+        b = min(fraction * a, max_gb)
         return dict(out, budget_gb=_round(b), source="default")
-    b = fraction * avail_gb
-    if total_gb:
-        b = min(b, total_cap * total_gb)
+    b = min(fraction * avail_gb, max_gb)
     return dict(out, budget_gb=_round(b), source="available")
 
 

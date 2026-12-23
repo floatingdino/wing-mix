@@ -117,8 +117,8 @@ checksum-verified downloader into `<state>/stems/cache/audio-separator-models`, 
 - Chunking (M086, M087; `cascade.py`, `memory.py`): each pass separates its input in grid-aligned overlapping chunks
   (crossfaded where both chunks see the whole song's model windows, so the stems equal the one-piece ones up to float
   rounding) whose length comes from the memory free at the start of the pass: budget = request `max_memory_gb`, else
-  env `WINGMIX_STEMS_MAX_MEMORY_GB`, else 0.6 × available (macOS `vm_stat` free + inactive + speculative + purgeable,
-  Linux `MemAvailable`, 8 GB assumed elsewhere) capped at 0.5 × physical memory; chunk = (budget − base) / slope
+  env `WINGMIX_STEMS_MAX_MEMORY_GB`, else 0.75 × available (macOS `vm_stat` free + inactive + speculative + purgeable,
+  Linux `MemAvailable`, 8 GB assumed elsewhere) capped at 16 GB; chunk = (budget − base) / slope
   of the pass's `memory` model, at least `min_s` (60 s; karaoke 240 s). A song that fits runs in one piece. The memory
   models are peak memory footprints measured on MPS (BS-Roformer-SW 4.3 GB + 12.2 MB/s, DrumSep 3.4 GB + 5.5 MB/s,
   karaoke 4.3 GB + 3.8 MB/s) plus ~10 % / ~15 % margin; see docs/milestones/setup-feedback.md "M087".
