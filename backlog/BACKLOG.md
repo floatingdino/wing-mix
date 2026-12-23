@@ -102,3 +102,4 @@ Source of truth is each task file's header. `python3 tools/backlog.py --ready` l
 | M084 | Final end-to-end setup feedback check | M083 | sonnet |
 | M085 | Warn on stale installed stem sidecar | - | sonnet |
 | M086 | Bound fine cascade root-pass memory | - | sonnet |
+| M087 | Size separation chunks by available memory | M086 | opus |
